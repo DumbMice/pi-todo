@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { stripVTControlCharacters as plain } from "node:util";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { taskWidget } from "../src/widget.ts";
+import { goalsWidget, taskWidget } from "../src/widget.ts";
 import type { Task } from "../src/tasks.ts";
 
 const tasks: Task[] = [
@@ -34,6 +34,30 @@ test("the widget highlights active work, identifies blockers and summarizes over
 });
 
 const goal = { id: 8, subject: "Ship release", done: 5, total: 11 };
+
+test("collapsed views prioritize the active task over shortcut hints", () => {
+	for (const current of [undefined, { ...goal, subject: "Long objective ".repeat(10) }]) {
+		const widget = taskWidget(tasks, true, current, "Alt+G")!(null, theme);
+		const narrow = plain(widget.render(30)[0]);
+		assert.match(narrow, /▶ Test/);
+		assert.doesNotMatch(narrow, /Alt\+G/);
+		assert.match(plain(widget.render(80)[0]), /▶ Testing.*Alt\+G goals/);
+	}
+});
+
+test("view hints fit resized terminals and leave room for the goal progress fraction", () => {
+	const long = { ...goal, subject: "中文 task ".repeat(15) };
+	const detail = taskWidget(tasks, false, long, "Ctrl+Alt+T")!(null, theme);
+	const overview = goalsWidget({ tasks: [], nextId: 1, nextGoalId: 9,
+		goals: [{ ...long, status: "active", acceptanceCriteria: ["Pass"] }] }, "Ctrl+Alt+T")!(null, theme);
+	for (let width = 1; width <= 100; width++) {
+		for (const line of [...detail.render(width), ...overview.render(width)]) assert.ok(visibleWidth(line) <= width);
+		if (width >= 40) {
+			assert.match(plain(detail.render(width)[0]), /5\/11.*Ctrl\+Alt\+T goals/);
+			assert.match(plain(overview.render(width)[0]), /Ctrl\+Alt\+T tasks/);
+		}
+	}
+});
 
 test("goal progress counts all completions but only recent ones appear below open work", () => {
 	const lines = taskWidget(tasks, false, goal)!(null, theme).render(90);

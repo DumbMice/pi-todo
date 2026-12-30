@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { requestTasks, restore, save } from "./state.ts";
-import { taskWidget } from "./widget.ts";
+import { viewBinding } from "./shortcut.ts";
+import { goalsWidget, taskWidget } from "./widget.ts";
 import { apply } from "./tasks.ts";
 import { completeGoals, completeTodo, goalReport, selectTasks, taskReport } from "./commands.ts";
 import { activeGoal, changeGoal, changeTask, scoped, summary, type Snapshot } from "./goals.ts";
@@ -49,24 +50,47 @@ const goalParameters = Type.Object({
 }, { additionalProperties: false });
 export type GoalArgs = Static<typeof goalParameters>;
 
-export default function todo(pi: ExtensionAPI) {
+export default function todo(pi: ExtensionAPI, binding = viewBinding()) {
 	let collapsed = false;
+	let overview = false;
 	let goalChoices: Snapshot["goals"] = [];
 	function display(ctx: ExtensionContext, state: Snapshot, newRequest = false) {
 		goalChoices = state.goals;
 		if (ctx.mode !== "tui") return;
+		if (overview) {
+			const widget = goalsWidget(state, binding.label);
+			if (widget) return ctx.ui.setWidget("pi-todo", widget);
+			overview = false;
+		}
 		const goal = activeGoal(state);
 		const tasks = scoped(state);
 		const visible = newRequest ? tasks.filter(t => t.status !== "completed") : requestTasks(ctx, tasks);
-		ctx.ui.setWidget("pi-todo", taskWidget(visible, collapsed, goal && summary(goal, tasks)));
+		const hasGoals = state.goals.some(g => g.status !== "completed" && g.status !== "cancelled");
+		ctx.ui.setWidget("pi-todo", taskWidget(visible, collapsed, goal && summary(goal, tasks), hasGoals ? binding.label : undefined));
 	}
+	function switchView(ctx: ExtensionContext) {
+		const state = restore(pi, ctx);
+		if (!overview && !state.goals.some(g => g.status !== "completed" && g.status !== "cancelled")) {
+			return ctx.ui.notify("No open goals. Use /goals all for history.", "info");
+		}
+		overview = !overview;
+		display(ctx, state);
+	}
+	if (binding.key) pi.registerShortcut(binding.key, {
+		description: "Switch between this goal's tasks and the goals overview",
+		handler: async ctx => switchView(ctx),
+	});
 	pi.on("message_start", ({ message }, ctx) => {
 		// The new message may not yet be on the persisted branch.
 		if (ctx.mode === "tui" && message.role === "user" && !("customType" in message)) {
 			display(ctx, restore(pi, ctx), true);
 		}
 	});
-	pi.on("session_start", (event, ctx) => display(ctx, restore(pi, ctx, event.reason === "fork")));
+	pi.on("session_start", (event, ctx) => {
+		overview = false;
+		if (binding.warning) ctx.ui.notify(binding.warning, "warning");
+		display(ctx, restore(pi, ctx, event.reason === "fork"));
+	});
 	pi.on("session_tree", (_event, ctx) => display(ctx, restore(pi, ctx)));
 	function runGoal(ctx: ExtensionContext, args: GoalArgs, styled = false) {
 		const before = restore(pi, ctx);
@@ -85,16 +109,17 @@ export default function todo(pi: ExtensionAPI) {
 		return text;
 	}
 	pi.registerCommand("goals", {
-		getArgumentCompletions: prefix => completeGoals(prefix, goalChoices),
-		description: "Show goals. Use /goals all, /goals <id>, /goals pause or /goals resume <id>.",
+		getArgumentCompletions: prefix => completeGoals(prefix, goalChoices, binding.label),
+		description: `Show goals. Use /goals toggle (${binding.label}), all, <id>, pause or resume <id>.`,
 		handler: async (args, ctx) => {
 			const arg = args.trim();
+			if (arg === "toggle") return switchView(ctx);
 			let op: GoalArgs;
 			if (!arg || arg === "all") op = { action: "list", includeClosed: !!arg };
 			else if (arg === "pause") op = { action: "pause" };
 			else if (/^resume [1-9]\d*$/.test(arg)) op = { action: "resume", id: Number(arg.slice(7)) };
 			else if (/^[1-9]\d*$/.test(arg)) op = { action: "get", id: Number(arg) };
-			else return ctx.ui.notify("Use /goals [all | <id> | pause | resume <id>]", "warning");
+			else return ctx.ui.notify("Use /goals [all | toggle | <id> | pause | resume <id>]", "warning");
 			if ((op.action === "pause" || op.action === "resume") && !ctx.isIdle()) {
 				return ctx.ui.notify("Wait for the current turn to finish before switching goals.", "warning");
 			}
@@ -112,12 +137,13 @@ export default function todo(pi: ExtensionAPI) {
 		},
 	});
 	for (const name of ["todo", "todos"]) pi.registerCommand(name, {
-		getArgumentCompletions: completeTodo,
+		getArgumentCompletions: prefix => completeTodo(prefix, binding.label),
 		description: "Show tasks and recent progress. Tab lists filters and widget commands.",
 		handler: async (args, ctx) => {
+			const arg = args.trim().toLowerCase();
+			if (arg === "view") return switchView(ctx);
 			const state = restore(pi, ctx);
 			const { recoverable } = state;
-			const arg = args.trim().toLowerCase();
 			if (arg === "import" || arg === "dismiss") {
 				if (!recoverable) return ctx.ui.notify("No legacy list awaiting import.", "info");
 				if (!ctx.isIdle()) return ctx.ui.notify("Wait for the current turn to finish before changing the list.", "warning");
@@ -126,7 +152,8 @@ export default function todo(pi: ExtensionAPI) {
 				display(ctx, chosen);
 				ctx.ui.notify(arg === "import" ? "Imported legacy tasks into this session." : "Kept the current list empty.", "info");
 			} else if (arg === "toggle") {
-				collapsed = !collapsed;
+				collapsed = overview ? false : !collapsed;
+				overview = false;
 				display(ctx, state);
 			} else {
 				try {

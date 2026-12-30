@@ -40,7 +40,7 @@ A goal is an objective, independent of any one user message. Only one goal can b
 | Verify and finish | `goal({action:"complete", evidence:"The quoted CSV fixture round-tripped and 12 tests passed."})` |
 | Archive without success | `goal({action:"cancel", reason:"User withdrew the request"})` |
 
-`/goals` lists unfinished goals. `/goals all` includes archived ones. `/goals 1` shows details. Use `/goals pause` and `/goals resume 1` to switch while pi is idle. Pausing, blocking, cancelling or completing the active goal returns the widget to standalone tasks. Cancelling a paused goal by ID leaves the active goal unchanged. `goal list` accepts `includeClosed: true`. Task IDs stay unique across goals. `todo list` and `todo get` accept `goalId` to inspect another scope, including `0` for standalone tasks. Writes, dependencies, and `clear` stay inside the current scope. `/todos all` includes all scopes.
+`/goals` lists unfinished goals. `/goals all` includes archived ones. `/goals 1` shows details. Use `/goals pause` and `/goals resume 1` to switch while pi is idle. Pausing, blocking, cancelling or completing the active goal returns the task view to standalone tasks. The overview stays open while unfinished goals remain. Cancelling a paused goal by ID leaves the active goal unchanged. `goal list` accepts `includeClosed: true`. Task IDs stay unique across goals. `todo list` and `todo get` accept `goalId` to inspect another scope, including `0` for standalone tasks. Writes, dependencies, and `clear` stay inside the current scope. `/todos all` includes all scopes.
 
 When the last task closes, the goal stays active. If the model stops, the matching loop asks it to check the criteria and either provide evidence, add missing tasks, or report a blocker. This also applies to an empty goal. The tool enforces no open tasks and nonempty evidence, **not the truth of the evidence**. Goal blocking is persistent. `todo_loop_block` instead suspends continuation temporarily without changing the goal's status.
 
@@ -80,6 +80,22 @@ pi --no-extensions -e npm:@dumbmice/pi-todo --no-session
 
 [pi-todo-loop](https://github.com/DumbMice/pi-todo-loop) is a separate, optional extension. `pi-todo` tracks work. `pi-todo-loop` asks the agent to continue when it stops with unfinished tasks. Install **one** task list alongside the loop.
 
+## Switch widget views
+
+Press **Alt+G** to switch between the active goal’s indented tasks and an overview of up to five unfinished goals. The overview shows the active goal first, then paused or blocked goals. The header shows the key and the view it opens when space permits. Switching views does not switch goals or change task state. Without an active goal, the task view shows standalone work.
+
+`/todo view`, `/todos view` and `/goals toggle` perform the same switch. `/todo toggle` still collapses or expands the task widget. From the overview it returns to expanded tasks.
+
+To rebind the key, set `viewKey` in `~/.pi/agent/pi-todo.json` (or `$PI_CODING_AGENT_DIR/pi-todo.json`) and run `/reload`:
+
+```json
+{ "viewKey": "alt+t" }
+```
+
+Use a letter or digit with `alt`, `ctrl` or `super`, optionally with `shift`, or a function key `f1`–`f12`. Choose a free binding supported by your terminal. `ctrl+i`, `ctrl+j` and `ctrl+m` are reserved for Tab, newline and Enter. Set `"viewKey": "off"` to use commands only. If the file is missing, the default is `alt+g`. Invalid bindings fall back to that default with a warning.
+
+The header shows the configured binding. Pi can skip registration if a valid key is reserved for another action, such as `ctrl+g` for the external editor. In that case, use `/todo view`, check `/hotkeys` for conflicts, and choose a different key.
+
 ## Commands
 
 On `feature/goals`, `/todo` and `/todos` are aliases. Type either command followed by a space to see suggestions. Press Tab to complete a filter and Enter to run it. `/goals` also suggests goal IDs and resumable goals. The terminal groups `/todo all` by goal and uses the active theme. The agent still receives plain text.
@@ -93,6 +109,7 @@ On `feature/goals`, `/todo` and `/todos` are aliases. Type either command follow
 | `/todos pending` | Show waiting tasks, including ones with prerequisites. |
 | `/todos blocked` | Show tasks waiting on prerequisites. |
 | `/todos completed` | Show completed tasks in the current scope. |
+| `/todos view` | Switch between the task list and the goals overview. |
 | `/todos toggle` | Collapse or expand the widget above the editor. |
 | `/todos import` | Adopt a legacy list after a [migration warning](#legacy-sessions). |
 | `/todos dismiss` | Decline a pending legacy import and start empty. |

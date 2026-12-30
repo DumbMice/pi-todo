@@ -10,6 +10,7 @@ const options = {
 	pending: "Pending tasks, including blocked ones",
 	blocked: "Tasks waiting on prerequisites",
 	completed: "Completed tasks in this scope",
+	view: "Switch between tasks and goals",
 	toggle: "Collapse or expand the widget",
 	import: "Adopt a legacy list after a migration warning",
 	dismiss: "Decline the pending legacy import and start empty",
@@ -22,9 +23,9 @@ function matches(prefix: string, entries: string[][]) {
 	const hits = entries.filter(([value]) => value.startsWith(prefix.trimStart().toLowerCase()));
 	return hits.length ? hits.map(([value, description]) => ({ value, label: value, description: clean(description) })) : null;
 }
-export const completeTodo = (prefix: string) => matches(prefix, Object.entries(options));
-export function completeGoals(prefix: string, goals: Goal[]) {
-	const items = [["all", "Include completed and cancelled goals"]];
+export const completeTodo = (prefix: string, key: string) => matches(prefix, Object.entries({ ...options, view: `${key} · ${options.view}` }));
+export function completeGoals(prefix: string, goals: Goal[], key: string) {
+	const items = [["all", "Include completed and cancelled goals"], ["toggle", `${key} · ${options.view}`]];
 	if (goals.some(g => g.status === "active")) items.push(["pause", "Pause the current goal"]);
 	else for (const g of goals) {
 		if (g.status === "paused" || g.status === "blocked") items.push([`resume ${g.id}`, g.subject]);

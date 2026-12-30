@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import todo from "../src/index.ts";
 import type { taskWidget } from "../src/widget.ts";
 
-function load(manager = SessionManager.inMemory(), reason = "startup") {
+import { viewBinding, type ViewBinding } from "../src/shortcut.ts";
+
+function load(manager = SessionManager.inMemory(), reason = "startup", binding: ViewBinding = { key: "alt+g", label: "Alt+G" }) {
 	const tools: Record<string, any> = {};
 	const commands: Record<string, any> = {};
+	const shortcuts: Record<string, any> = {};
 	let widget: string[] | undefined;
 	let notice = "";
 	const hooks: Record<string, (event: object, ctx: object) => void> = {};
@@ -20,13 +23,14 @@ function load(manager = SessionManager.inMemory(), reason = "startup") {
 			widget = factory?.(null, { fg: (_, s) => s, bold: s => s }).render(90);
 		},
 	} };
-	const api: Pick<ExtensionAPI, "registerTool" | "registerCommand" | "on" | "appendEntry"> = {
+	const api: Pick<ExtensionAPI, "registerTool" | "registerCommand" | "registerShortcut" | "on" | "appendEntry"> = {
 		registerTool: t => { tools[t.name] = t; },
 		registerCommand: (name, c) => { commands[name] = c; },
+		registerShortcut: (name, shortcut) => { shortcuts[name] = shortcut; },
 		on: (event: string, handler: any) => { hooks[event] = handler; return () => { delete hooks[event]; }; },
 		appendEntry: (key, data) => manager.appendCustomEntry(key, data),
 	};
-	todo(api as ExtensionAPI);
+	todo(api as ExtensionAPI, binding);
 	hooks.session_start({ reason }, ctx);
 	const tool = tools.todo;
 	const command = commands.todos;
@@ -34,6 +38,8 @@ function load(manager = SessionManager.inMemory(), reason = "startup") {
 	assert.equal(tools.goal.name, "goal");
 	return {
 		manager, widget: () => widget, toggle: () => command.handler("toggle", ctx),
+		switchView: (key = "alt+g") => shortcuts[key].handler(ctx),
+		keys: Object.keys(shortcuts),
 		setIdle(value: boolean) { idle = value; },
 		tree: () => hooks.session_tree({}, ctx),
 		request() {
@@ -364,6 +370,61 @@ test("a new goal cannot silently discard an ambiguous legacy list", async t => {
 		await h.goal("create", objective);
 		assert.equal(await h.call("list", { goalId: 0 }), choice === "import" ? "[pending] #1 Legacy" : "No matching tasks");
 	}
+});
+
+test("Alt+G toggles indented tasks and live goals without changing scope during a turn", async () => {
+	const h = load();
+	await h.goal("create", objective);
+	await h.goal("pause");
+	await h.goal("create", { ...objective, subject: "Second" });
+	await h.call("create", { subject: "A task" });
+	assert.match(h.widget()![1], /^   ○ #1/);
+	const leaf = h.manager.getLeafId();
+	h.setIdle(false);
+	await h.switchView();
+	assert.match(h.widget()![1], /◆ #2 Second.*0\/1/);
+	assert.match(h.widget()![2], /Export CSV.*paused/);
+	assert.doesNotMatch(h.widget()!.join(" "), /A task/);
+	assert.equal(h.manager.getLeafId(), leaf);
+	await h.call("update", { id: 1, status: "completed" });
+	assert.match(h.widget()![1], /Second.*1\/1/);
+	await h.goals("toggle");
+	assert.match(h.widget()![0], /Second.*verification pending/);
+	await h.switchView();
+	await h.switchView();
+	assert.match(h.widget()![0], /Second.*verification pending/);
+});
+
+test("configured key, disabled key and slash fallback are reflected on screen", async t => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-view-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const read = (viewKey: unknown) => {
+		writeFileSync(join(dir, "pi-todo.json"), JSON.stringify({ viewKey }));
+		return viewBinding(dir);
+	};
+	assert.equal(viewBinding(dir).key, "alt+g");
+	for (const value of ["ctrl+i", "Ctrl+M", "ctrl+j", ["off"], null, "shift+x"]) {
+		const fallback = read(value);
+		assert.ok(fallback.warning);
+		assert.equal(fallback.key, "alt+g");
+	}
+	assert.ok(read("ctrl+ctrl+g").warning);
+	assert.equal(read("F6").key, "f6");
+	const h = load(undefined, "startup", read("Alt+T"));
+	assert.deepEqual(h.keys, ["alt+t"]);
+	await h.goal("create", objective);
+	assert.match(h.widget()![0], /Alt\+T goals/);
+	await h.switchView("alt+t");
+	assert.match(h.widget()![0], /Alt\+T tasks/);
+	await h.show("view");
+	assert.match(h.widget()![0], /Alt\+T goals/);
+	const manual = load(h.manager, "reload", read("off"));
+	assert.deepEqual(manual.keys, []);
+	assert.match(manual.widget()![0], /\/todo view → goals/);
+	await manual.show("view");
+	assert.match(manual.widget()![0], /Goals  1 open.*\/todo view → tasks/);
+	await manual.goals("toggle");
+	assert.match(manual.widget()![0], /Export CSV/);
 });
 
 test("a rejected mutation persists nothing", async () => {
