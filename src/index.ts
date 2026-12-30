@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Type, type Static } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
+import { Value } from "typebox/value";
 import { requestTasks, restore, save } from "./state.ts";
 import { viewBinding } from "./shortcut.ts";
 import { goalsWidget, taskWidget } from "./widget.ts";
@@ -10,6 +11,20 @@ import { activeGoal, changeGoal, changeTask, scoped, summary, type Snapshot } fr
 // A plain string enum works with providers that reject unions of literal schemas.
 function choices<const T extends readonly string[]>(values: T, options = {}) {
 	return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...options });
+}
+
+// Keep every field, type and enum visible, including rich task drafts. Repeated
+// numeric bounds and nonempty checks are enforced locally before any state access.
+function modelSchema<T extends TSchema>(schema: T) {
+	const local = new Set(["minimum", "maximum", "minLength", "minItems"]);
+	return Type.Unsafe<Static<T>>(JSON.parse(JSON.stringify(schema, (key, value) =>
+		local.has(key) || (key === "additionalProperties" && value === true) ? undefined : value)));
+}
+
+function validate(schema: TSchema, args: unknown) {
+	if (Value.Check(schema, args)) return;
+	const error = Value.Errors(schema, args)[0];
+	throw new Error(`Invalid argument ${error.instancePath}: ${error.message}`);
 }
 
 const id = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
@@ -25,12 +40,12 @@ const drafts = Type.Array(Type.Object({ subject, ...fields }), { minItems: 1 });
 const parameters = Type.Object({
 	action: choices(["create", "update", "list", "get", "delete", "clear"] as const),
 	id: Type.Optional(id),
-	goalId: Type.Optional(Type.Integer({ minimum: 0, description: "List/get scope: goal ID or 0 for standalone. Default: current." })),
+	goalId: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "List/get: 0 for standalone, otherwise goal ID." })),
 	subject: Type.Optional(subject),
 	...fields,
 	tasks: Type.Optional(drafts),
 	startNextId: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
-		description: "Atomic with update status=completed: start this pending task." })),
+		description: "On completion, start this pending task atomically." })),
 	status: Type.Optional(choices(["open", "pending", "in_progress", "completed", "deleted"] as const,
 		{ description: "'open' is list-only." })),
 	includeCompleted: Type.Optional(Type.Boolean()),
@@ -132,11 +147,12 @@ export default function todo(pi: ExtensionAPI, binding = viewBinding()) {
 		},
 	});
 	pi.registerTool({
-		name: "goal", label: "Goal", parameters: goalParameters, executionMode: "sequential",
+		name: "goal", label: "Goal", parameters: modelSchema(goalParameters), executionMode: "sequential",
 		description: "Create with subject, acceptanceCriteria and optional tasks. Get/update default to active goal. Update progress, pause before switching, resume by id. Block/cancel need reason. Complete requires evidence and no open tasks. List hides closed goals by default.",
 		promptSnippet: "Track an objective across messages and verify its acceptance criteria",
 		promptGuidelines: ["Use goal for work spanning requests, needing approval or requiring substantial acceptance checks. Reuse the active goal or create with tasks. Use goal get, verify each criterion, then add missing todos or complete with evidence. Never change criteria, pause or cancel just to stop the loop."],
 		async execute(_id, args, _signal, _update, ctx) {
+			validate(goalParameters, args);
 			return { content: [{ type: "text", text: runGoal(ctx, args) }], details: { action: args.action } };
 		},
 	});
@@ -175,9 +191,10 @@ export default function todo(pi: ExtensionAPI, binding = viewBinding()) {
 		description: "Create with subject or tasks[]. Update/get/delete by id. List defaults to pending and in_progress. Use includeCompleted for history. Writes affect only the active goal or, if none, standalone tasks. Clear deletes that scope's tasks.",
 		promptSnippet: "Track multi-step work and list open tasks in one call",
 		promptGuidelines: ["Skip simple single steps. Before multi-step work (e.g. implement, test, document), create a short todo list. Use standalone todos for routine work. Update the first to in_progress. After verification mark completed, adding startNextId to begin the next task now."],
-		parameters,
+		parameters: modelSchema(parameters),
 		executionMode: "sequential",
 		async execute(_callId, args, _signal, _update, ctx) {
+			validate(parameters, args);
 			const before = restore(pi, ctx);
 			const { state, text } = changeTask(before, args);
 			if (state !== before) {

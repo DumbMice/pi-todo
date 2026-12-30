@@ -9,7 +9,7 @@ type Step = [string, ToolCall["arguments"], string?] | null;
 const verify = "check its acceptance criteria";
 const scenarios: Record<string, Step[]> = {
 	handoff: [
-		["goal", { ...create, tasks: [{ subject: "Add fixture" }, { subject: "Run test" }] }],
+		["goal", { ...create, tasks: [{ subject: "Add fixture", owner: "dev", activeForm: "Adding fixture", metadata: { format: "csv" } }, { subject: "Run test" }] }],
 		["todo", { action: "update", id: 1, status: "in_progress" }],
 		["todo", { action: "update", id: 1, status: "completed", startNextId: 2 }], null,
 		["todo", { action: "list" }, "Continue with the open todo tasks"],

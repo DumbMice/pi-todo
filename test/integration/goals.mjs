@@ -29,6 +29,9 @@ try {
 	const h = run('handoff');
 	assert.equal(h.calls[0].result.content[0].text, 'Created active goal #1; tasks #1, #2');
 	assert.equal(h.calls[3].result.content[0].text, '[in_progress] #2 Run test');
+	assert.equal(h.state.tasks[0].owner, 'dev');
+	assert.equal(h.state.tasks[0].activeForm, 'Adding fixture');
+	assert.deepEqual(h.state.tasks[0].metadata, { format: 'csv' });
 	assert.deepEqual(h.reminders.map(e => e.content.includes('acceptance criteria')), [false, true]);
 	assert.equal(h.state.goals[0].status, 'completed');
 	assert.deepEqual(h.state.tasks.map(t => [t.status, t.goalId]), [['completed', 1], ['completed', 1]]);

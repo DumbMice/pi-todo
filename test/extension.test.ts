@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Value } from "typebox/value";
 import todo from "../src/index.ts";
 import type { taskWidget } from "../src/widget.ts";
 
@@ -38,6 +39,7 @@ function load(manager = SessionManager.inMemory(), reason = "startup", binding: 
 	assert.equal(tools.goal.name, "goal");
 	return {
 		manager, widget: () => widget, toggle: () => command.handler("toggle", ctx),
+		parameters: { todo: tool.parameters, goal: tools.goal.parameters },
 		switchView: (key = "alt+g") => shortcuts[key].handler(ctx),
 		keys: Object.keys(shortcuts),
 		setIdle(value: boolean) { idle = value; },
@@ -236,10 +238,39 @@ test("recent rows are capped and newest first without losing open rows", async (
 
 const objective = { subject: "Export CSV", acceptanceCriteria: ["Quotes round-trip", "Tests pass"] };
 
+test("advertised todo and goal parameters stay within the combined schema budget", () => {
+	// Compact JSON bytes are a tokenizer-independent proxy, not a token count.
+	const bytes = Object.values(load().parameters).reduce((sum, schema) => sum + Buffer.byteLength(JSON.stringify(schema)), 0);
+	assert.ok(bytes <= 2050, `Review schema cost: ${bytes} bytes (formerly 2513 before compaction)`);
+});
+
+test("tool execution rejects invalid IDs before filtering or writing tasks and goals", async () => {
+	const h = load();
+	await h.call("create", { subject: "Standalone" });
+	await h.goal("create", { ...objective, tasks: [{ subject: "Export" }] });
+	const leaf = h.manager.getLeafId();
+	for (const id of [0, -1, Number.MAX_SAFE_INTEGER + 1]) {
+		// List would otherwise ignore id, so a missing-record lookup cannot mask a validation gap.
+		await assert.rejects(h.call("list", { id }), /Invalid argument \/id/);
+		await assert.rejects(h.goal("list", { id }), /Invalid argument \/id/);
+		if (id !== 0) await assert.rejects(h.call("list", { goalId: id }), /Invalid argument \/goalId/);
+		await assert.rejects(h.call("update", { id: 2, status: "completed", startNextId: id }), /Invalid argument \/startNextId/);
+		await assert.rejects(h.call("update", { id: 2, addBlockedBy: [id] }), /Invalid argument \/addBlockedBy/);
+		await assert.rejects(h.call("update", { id: 2, removeBlockedBy: [id] }), /Invalid argument \/removeBlockedBy/);
+	}
+	assert.equal(h.manager.getLeafId(), leaf);
+	assert.match(await h.call("list", { goalId: 0 }), /Standalone/);
+});
+
 test("goal create saves pending task drafts in one snapshot and allocates global task IDs", async () => {
 	const h = load();
 	const draft = { subject: "Write exporter", description: "Handle quotes", activeForm: "Writing CSV",
-		owner: "dev", metadata: { format: "csv" } };
+		owner: "dev", metadata: { format: "csv" }, blockedBy: [] };
+	for (const schema of Object.values(h.parameters)) {
+		for (const key of Object.keys(draft)) assert.ok(key in schema.properties.tasks.items.properties, key);
+	}
+	assert.ok(Value.Check(h.parameters.todo, { action: "create", tasks: [draft] }));
+	assert.ok(Value.Check(h.parameters.goal, { action: "create", ...objective, tasks: [draft] }));
 	assert.equal(await h.goal("create", { ...objective, tasks: [draft, { subject: "Test escaping" }] }),
 		"Created active goal #1; tasks #1, #2");
 	assert.equal(h.manager.getBranch().length, 1);
@@ -253,15 +284,21 @@ test("goal create saves pending task drafts in one snapshot and allocates global
 	assert.equal(await resumed.call("list"), "[pending] #3 Review");
 });
 
-test("invalid goal task drafts and tasks on non-create actions never partially persist", async () => {
+test("invalid drafts, empty subjects or criteria and misplaced tasks never partially persist", async () => {
 	const h = load();
 	await h.call("create", { subject: "Standalone" });
 	const first = h.manager.getLeafId();
 	const tasks = [{ subject: "Plan" }];
+	const badDependency = { subject: "Test", blockedBy: [Number.MAX_SAFE_INTEGER + 1] };
+	for (const args of [{ subject: "" }, { tasks: [] }, { tasks: [...tasks, { subject: "" }] }, { tasks: [...tasks, badDependency] }]) {
+		await assert.rejects(h.call("create", args), /Invalid argument/);
+		await assert.rejects(h.goal("create", { ...objective, ...args }), /Invalid argument/);
+	}
+	for (const acceptanceCriteria of [[], [""]]) await assert.rejects(h.goal("create", { ...objective, acceptanceCriteria }));
 	for (const invalid of [{ subject: " " }, { subject: "Cross-scope dependency", blockedBy: [1] }]) {
 		await assert.rejects(h.goal("create", { ...objective, tasks: [...tasks, invalid] }));
-		assert.equal(h.manager.getLeafId(), first);
 	}
+	assert.equal(h.manager.getLeafId(), first);
 	assert.equal(await h.goal("list"), "No matching goals");
 	assert.equal(await h.call("list"), "[pending] #1 Standalone");
 	await h.goal("create", objective);
@@ -281,7 +318,10 @@ test("startNextId completes open work, releases dependents and starts the next t
 		if (status === "in_progress") await h.call("update", { id: 1, status });
 		await h.call("create", { tasks: [{ subject: "Test", blockedBy: [1] }, { subject: "Review", blockedBy: [1] }] });
 		const count = h.manager.getBranch().length;
-		await h.call("update", { id: 1, status: "completed", startNextId: 2 });
+		const handoff = { id: 1, status: "completed", startNextId: 2 };
+		assert.ok("startNextId" in h.parameters.todo.properties);
+		assert.ok(Value.Check(h.parameters.todo, { action: "update", ...handoff }));
+		await h.call("update", handoff);
 		assert.equal(h.manager.getBranch().length, count + 1);
 		const entry = h.manager.getLeafEntry();
 		assert.ok(entry?.type === "custom" && entry.customType === "rpiv-todo-state");

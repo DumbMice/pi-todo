@@ -2,6 +2,7 @@
 
 ## [Unreleased] (`feature/goals`)
 
+- The model sees the same task and goal fields with shorter parameter schemas. The extension enforces ID bounds and nonempty inputs locally before reading or saving state.
 - `goal create` now accepts optional `tasks` drafts just like `todo create`. It saves the goal and all pending tasks in one atomic snapshot and returns their global task IDs.
 - `todo update` with `status: "completed"` and `startNextId` completes an unblocked open task and starts a pending task in the current scope. It checks the next task after releasing dependencies. If either step fails, neither change is saved.
 
