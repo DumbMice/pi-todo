@@ -21,8 +21,9 @@ function modelSchema<T extends TSchema>(schema: T) {
 		local.has(key) || (key === "additionalProperties" && value === true) ? undefined : value)));
 }
 
-function validate(schema: TSchema, args: unknown) {
-	if (Value.Check(schema, args)) return;
+// Check raw arguments before pi can coerce them, and again for direct execute callers.
+function validate<T extends TSchema>(schema: T, args: unknown): Static<T> {
+	if (Value.Check(schema, args)) return args;
 	const error = Value.Errors(schema, args)[0];
 	throw new Error(`Invalid argument ${error.instancePath}: ${error.message}`);
 }
@@ -148,6 +149,7 @@ export default function todo(pi: ExtensionAPI, binding = viewBinding()) {
 	});
 	pi.registerTool({
 		name: "goal", label: "Goal", parameters: modelSchema(goalParameters), executionMode: "sequential",
+		prepareArguments: args => validate(goalParameters, args),
 		description: "Create with subject, acceptanceCriteria and optional tasks. Get/update default to active goal. Update progress, pause before switching, resume by id. Block/cancel need reason. Complete requires evidence and no open tasks. List hides closed goals by default.",
 		promptSnippet: "Track an objective across messages and verify its acceptance criteria",
 		promptGuidelines: ["Use goal for work spanning requests, needing approval or requiring substantial acceptance checks. Reuse the active goal or create with tasks. Use goal get, verify each criterion, then add missing todos or complete with evidence. Never change criteria, pause or cancel just to stop the loop."],
@@ -192,6 +194,7 @@ export default function todo(pi: ExtensionAPI, binding = viewBinding()) {
 		promptSnippet: "Track multi-step work and list open tasks in one call",
 		promptGuidelines: ["Skip simple single steps. Before multi-step work (e.g. implement, test, document), create a short todo list. Use standalone todos for routine work. Update the first to in_progress. After verification mark completed, adding startNextId to begin the next task now."],
 		parameters: modelSchema(parameters),
+		prepareArguments: args => validate(parameters, args),
 		executionMode: "sequential",
 		async execute(_callId, args, _signal, _update, ctx) {
 			validate(parameters, args);

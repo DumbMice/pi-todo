@@ -64,7 +64,7 @@ Both tasks must be in the current scope (the active goal or standalone work). Ta
 
 When the last task closes, the goal stays active. If the model stops, the matching loop asks it to check the criteria and either provide evidence, add missing tasks, or report a blocker. This also applies to an empty goal. The tool enforces no open tasks and nonempty evidence, **not the truth of the evidence**. Goal blocking is persistent. `todo_loop_block` instead suspends continuation temporarily without changing the goal's status.
 
-Use a separate session for the experiment. Older versions do not understand goal membership and can drop it when writing tasks. For persistent testing, replace `--no-session` with a new `--session-dir` and keep both feature branches loaded.
+Use a separate session for the experiment. Enable `todo`, `goal` and `todo_loop_block` for automatic goal continuation. Upgrade the loop first. An older loop can continue paused tasks and miss goal verification. An older task manager can drop goal records when writing tasks. Back up sessions before switching versions. If a session reports invalid goal state, restore a backup or use `/tree` to return to the last consistent snapshot with both goal-aware extensions loaded. For persistent testing, replace `--no-session` with a new `--session-dir` and keep both feature branches loaded.
 
 ## Quick start
 
@@ -112,9 +112,9 @@ To rebind the key, set `viewKey` in `~/.pi/agent/pi-todo.json` (or `$PI_CODING_A
 { "viewKey": "alt+t" }
 ```
 
-Use a letter or digit with `alt`, `ctrl` or `super`, optionally with `shift`, or a function key `f1`–`f12`. Choose a free binding supported by your terminal. `ctrl+i`, `ctrl+j` and `ctrl+m` are reserved for Tab, newline and Enter. Set `"viewKey": "off"` to use commands only. If the file is missing, the default is `alt+g`. Invalid bindings fall back to that default with a warning.
+Use a letter or digit with `alt`, `ctrl` or `super`, optionally with `shift`, or a function key `f1`–`f12`. Choose a free binding supported by your terminal. `ctrl+h`, `ctrl+i`, `ctrl+j` and `ctrl+m` are reserved for Backspace, Tab, newline and Enter. Set `"viewKey": "off"` to use commands only. If the file is missing, the default is `alt+g`. Invalid bindings fall back to that default with a warning.
 
-The header shows the configured binding. Pi can skip registration if a valid key is reserved for another action, such as `ctrl+g` for the external editor. In that case, use `/todo view`, check `/hotkeys` for conflicts, and choose a different key.
+The header shows the configured binding. Modifiers are normalized to pi’s default order (`shift`, `ctrl`, `alt`, `super`). Check custom bindings for equivalent combinations in other orders. Pi can skip registration if a valid key is reserved for another action, such as `ctrl+g` for the external editor. In that case, use `/todo view`, check `/hotkeys` for conflicts, and choose a different key.
 
 ## Commands
 
@@ -190,13 +190,13 @@ Completing `#1` releases `#2`. The notes remain available through `get` without 
 
 ## Session state
 
-Tasks survive reloads, tree navigation, and compaction. Each change saves a full snapshot on the current branch in the `rpiv-todo-state` format that `pi-todo-loop` 0.4.4 reads. The snapshot stays out of the model’s tool response. **Saved session files still grow with task history.**
+Tasks survive reloads, tree navigation, and compaction. Each change saves a full snapshot on the current branch in the `rpiv-todo-state` format. Only a goal-aware loop understands goal membership. The snapshot stays out of the model’s tool response. **Saved session files still grow with task history.**
 
-A fork starts with its own list. When pi copies a parent’s `pi-todo` entries, the extension writes an empty snapshot so the loop also sees an empty list. Text already copied into the conversation remains visible.
+A fork starts with its own list. When pi copies a parent’s `pi-todo` entries, the extension writes an empty snapshot so the loop also sees an empty list. New snapshots record the session ID and parent-session boundary so even a saved fork reusing the same ID stays separate. Text already copied into the conversation remains visible.
 
 ### Legacy sessions
 
-`rpiv-todo` snapshots lack session IDs. Ordinary saved sessions keep their tasks. Importing history does not mark old completions as recent.
+`rpiv-todo` snapshots lack session IDs. Ordinary saved sessions keep their tasks. Importing history does not mark old completions as recent. A newer task-only result can update a goal snapshot without resetting its goals or ID counters. The extension refuses to overwrite conflicting goal membership.
 
 If an in-memory session starts with a legacy snapshot that may belong to its parent, the widget starts empty and pi warns you. Run `/todos import` **before changing the list** to adopt the snapshot and preserve its IDs. Import cannot overwrite newer work. Before creating a goal, resolve a pending import while idle with `/todos import` or `/todos dismiss`.
 

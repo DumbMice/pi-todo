@@ -8,6 +8,18 @@ const create = { action: "create", subject: "CSV export", acceptanceCriteria: cr
 type Step = [string, ToolCall["arguments"], string?] | null;
 const verify = "check its acceptance criteria";
 const scenarios: Record<string, Step[]> = {
+	invalid: [
+		["todo", { action: "create", subject: "Standalone", tasks: null }],
+		["goal", { ...create, tasks: null }],
+		["todo", { action: "create", tasks: [{ subject: "First" }, { subject: 42 }] }],
+		["goal", { ...create, tasks: [{ subject: "First" }, { subject: false }] }],
+		["todo", { action: "create", subject: "Standalone", id: 1.5 }],
+		["goal", { ...create, id: 1.5 }], null,
+	],
+	noBlock: [["goal", create], null],
+	fork: [["goal", { action: "list" }], ["todo", { action: "create", subject: "Child only" }],
+		["todo_loop_block", { reason: "Need a review" }], null],
+	child: [["todo", { action: "list" }], ["todo", { action: "update", id: 1, status: "completed" }], null],
 	handoff: [
 		["goal", { ...create, tasks: [{ subject: "Add fixture", owner: "dev", activeForm: "Adding fixture", metadata: { format: "csv" } }, { subject: "Run test" }] }],
 		["todo", { action: "update", id: 1, status: "in_progress" }],

@@ -3,6 +3,7 @@ import test from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { JsonValue } from "@earendil-works/pi-ai";
 import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
 import todo from "../src/index.ts";
@@ -139,14 +140,52 @@ test("a same-millisecond legacy fork stays empty even on navigation back before 
 	assert.equal(await h.call("list"), "No matching tasks");
 });
 
+function appendResult(manager: SessionManager, details: JsonValue) {
+	return manager.appendMessage({ role: "toolResult", toolName: "todo", toolCallId: "test",
+		content: [], isError: false, timestamp: Date.now(), details });
+}
+
+test("fork events, saved parent headers and prior masks isolate corrupt unowned snapshots", async t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	const dir = mkdtempSync(join(tmpdir(), "pi-todo-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	for (const saved of [false, true]) {
+		for (const bad of [{ tasks: null }, { tasks: [], goals: [null] }, { tasks: [], goals: [], sessionId: "" }]) {
+			const manager = saved ? SessionManager.create(dir, dir) : SessionManager.inMemory();
+			const parent = manager.appendCustomEntry("rpiv-todo-state", bad);
+			if (bad.goals) appendResult(manager, { tasks: bad.sessionId === "" ? [] : null });
+			manager.createBranchedSession(manager.getLeafId()!);
+			const h = load(manager, saved ? "startup" : "fork");
+			assert.equal(await h.call("list"), "No matching tasks");
+			assert.equal(await h.show("import"), "No legacy list awaiting import.");
+			manager.branch(parent);
+			h.tree();
+			const mask = manager.getLeafEntry();
+			assert.ok(mask?.type === "custom");
+			assert.deepEqual(mask.data, { sessionId: manager.getSessionId(), parentSession: manager.getHeader()?.parentSession ?? null, tasks: [], nextId: 1, forkMask: true });
+			assert.equal(await h.call("create", { subject: "Child" }), "Created #1");
+		}
+	}
+});
+
+test("local and ambiguous corrupt snapshots fail validation without a fork mask", t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	for (const owned of [false, true]) {
+		const manager = SessionManager.inMemory();
+		manager.appendCustomEntry("rpiv-todo-state", { tasks: [], goals: [], ...(owned ? { sessionId: manager.getSessionId() } : {}) });
+		appendResult(manager, { tasks: null });
+		const leaf = appendResult(manager, { tasks: [] });
+		assert.throws(() => load(manager, "startup"), /Invalid todo snapshot/);
+		assert.equal(manager.getLeafId(), leaf);
+	}
+});
+
 test("an incomplete legacy result cannot roll back to an older snapshot", async () => {
 	const h = load();
 	await h.call("create", { subject: "Old" });
-	const append = (details: Record<string, string | number>) => h.manager.appendMessage({ role: "toolResult", toolName: "todo",
-		toolCallId: "test", content: [], isError: false, timestamp: Date.now(), details });
-	append({ action: "create" });
+	appendResult(h.manager, { action: "create" });
 	assert.match(await h.call("list"), /Old/);
-	const bad = append({ nextId: 20 });
+	const bad = appendResult(h.manager, { nextId: 20 });
 	await assert.rejects(h.call("list"), /Invalid todo snapshot/);
 	await assert.rejects(h.call("create", { subject: "New" }), /Invalid todo snapshot/);
 	assert.equal(h.manager.getLeafId(), bad);
@@ -237,6 +276,204 @@ test("recent rows are capped and newest first without losing open rows", async (
 });
 
 const objective = { subject: "Export CSV", acceptanceCriteria: ["Quotes round-trip", "Tests pass"] };
+
+test("newer todo results update tasks without replacing custom goals, ownership or reserved IDs", async t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	const manager = SessionManager.inMemory();
+	const goal = { ...objective, status: "active", id: 1, progress: "Saved" };
+	const task = { id: 1, goalId: 1, subject: "Original", status: "pending" };
+	manager.appendCustomEntry("rpiv-todo-state", { sessionId: manager.getSessionId(), goals: [goal], nextGoalId: 12,
+		tasks: [task, { id: 2, subject: "Standalone", status: "pending" }], nextId: 20 });
+	appendResult(manager, { tasks: [task] });
+	manager.appendCompaction("summary", null, 1000);
+	appendResult(manager, { tasks: [{ ...task, status: "completed" }, { ...task, id: 3, subject: "Latest" }], nextId: 4 });
+	const leaf = appendResult(manager, { action: "list" });
+	const h = load(manager);
+	assert.equal(await h.call("list"), "[pending] #3 Latest");
+	assert.equal(await h.call("list", { goalId: 0 }), "No matching tasks");
+	assert.deepEqual(JSON.parse(await h.goal("get")), { ...goal, done: 1, total: 2 });
+	assert.equal(manager.getLeafId(), leaf);
+	assert.equal(await h.call("create", { subject: "Next" }), "Created #20");
+	await load(manager).goal("pause");
+	assert.equal(await h.goal("create", objective), "Created active goal #12");
+});
+
+test("every result since an empty goal array reserves IDs, including through an ambiguous import", async t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	const manager = SessionManager.inMemory();
+	const base = manager.appendCustomEntry("rpiv-todo-state", { tasks: [], goals: [] });
+	appendResult(manager, { tasks: [{ id: 30, subject: "Temporary", status: "pending" }], nextGoalId: 9 });
+	appendResult(manager, { action: "clear" });
+	appendResult(manager, { tasks: [], nextId: 12, nextGoalId: 4 });
+	assert.equal(await load(manager).call("list"), "No matching tasks");
+	const h = load(manager);
+	await h.adopt();
+	assert.equal(await h.call("create", { subject: "Next" }), "Created #31");
+	assert.equal(await h.goal("create", objective), "Created active goal #9");
+	manager.branch(base);
+	h.tree();
+	assert.match(await h.show("import"), /Imported legacy tasks/);
+});
+
+test("an exhausted task ID reservation survives omission, save and reload", async () => {
+	const h = load();
+	await h.goal("create", objective);
+	appendResult(h.manager, { tasks: [{ id: Number.MAX_SAFE_INTEGER, subject: "Last", status: "pending" }] });
+	appendResult(h.manager, { tasks: [] });
+	await h.goal("update", { progress: "Saved" });
+	await assert.rejects(load(h.manager).call("create", { subject: "Another" }), /No task IDs/);
+});
+
+test("completed legacy prerequisites do not block a handoff", async () => {
+	const h = load();
+	const tasks = [{ id: 1, subject: "First", status: "completed" },
+		{ id: 2, subject: "Second", status: "pending", blockedBy: [1] },
+		{ id: 3, subject: "Third", status: "pending", blockedBy: [1, 2] }];
+	h.manager.appendCustomEntry("rpiv-todo-state", { tasks, sessionId: h.manager.getSessionId() });
+	assert.doesNotMatch(await h.show("blocked"), /Second/);
+	await h.call("update", { id: 2, status: "completed", startNextId: 3 });
+	assert.equal(await h.call("list"), "[in_progress] #3 Third");
+	assert.deepEqual(tasks[1].blockedBy, [1]);
+});
+
+test("intermediate invalid snapshots and scope changes cannot be hidden by later task results", async () => {
+	const goals = [{ ...objective, id: 1, status: "active" }];
+	const task = { id: 7, subject: "New", status: "pending" };
+	const linked = { ...task, goalId: 1 };
+	const histories: JsonValue[][] = [
+		[{ tasks: [linked] }, { tasks: [task] }],
+		[{ tasks: [linked] }, { tasks: [] }, { tasks: [linked] }],
+		[{ tasks: [task] }, { tasks: [linked] }],
+		[{ tasks: [task] }, { tasks: [] }, { tasks: [linked] }],
+		[{ tasks: [], goals: [] }, { tasks: [] }],
+		[{ goals }, { tasks: [] }],
+		[{ nextGoalId: 7 }, { tasks: [] }],
+	];
+	for (const results of histories) {
+		const h = load();
+		h.manager.appendCustomEntry("rpiv-todo-state", { sessionId: h.manager.getSessionId(), goals, tasks: [] });
+		for (const details of results) appendResult(h.manager, details);
+		const leaf = appendResult(h.manager, { action: "list" });
+		await assert.rejects(h.call("list"), /Invalid (goal|todo) snapshot/);
+		await assert.rejects(h.goal("pause"), /Invalid (goal|todo) snapshot/);
+		assert.equal(h.manager.getLeafId(), leaf);
+	}
+});
+
+test("todo results cannot establish goals or linked tasks without a goal-aware custom snapshot", async () => {
+	const goals = [{ ...objective, id: 1, status: "active" }];
+	const tasks = [{ id: 7, subject: "New", status: "pending", goalId: 1 }];
+	const conflicts: JsonValue[] = [{ tasks: [], goals }, { tasks, goals }, { tasks }];
+	for (const legacy of [false, true]) {
+		for (const details of conflicts) {
+			const h = load();
+			if (legacy) h.manager.appendCustomEntry("rpiv-todo-state", { tasks: [] });
+			appendResult(h.manager, details);
+			await assert.rejects(h.call("list"), /Invalid goal snapshot/);
+			const leaf = appendResult(h.manager, { tasks: [], sessionId: h.manager.getSessionId() });
+			await assert.rejects(h.goal("create", objective), /Invalid goal snapshot/);
+			assert.equal(h.manager.getLeafId(), leaf);
+		}
+	}
+});
+
+test("a newer task-only custom snapshot ends goal history and simple results remain latest-wins", async () => {
+	const h = load();
+	await h.goal("create", { ...objective, tasks: [{ subject: "Linked" }] });
+	const sessionId = h.manager.getSessionId();
+	const task = { id: 1, subject: "Unlinked", status: "pending" };
+	h.manager.appendCustomEntry("rpiv-todo-state", { sessionId, tasks: [task] });
+	assert.equal(await h.goal("list"), "No matching goals");
+	assert.equal(await h.call("list"), "[pending] #1 Unlinked");
+	appendResult(h.manager, { sessionId, tasks: [], nextId: 12 });
+	appendResult(h.manager, { sessionId, tasks: [task], goals: [], nextId: 5 });
+	assert.equal(await h.call("create", { subject: "Next" }), "Created #5");
+	assert.equal(await h.goal("create", objective), "Created active goal #1");
+});
+
+test("a standalone result cannot erase an active goal with no tasks", async () => {
+	const h = load();
+	const goal = { ...objective, id: 1, status: "active" };
+	h.manager.appendCustomEntry("rpiv-todo-state", { sessionId: h.manager.getSessionId(), goals: [goal], tasks: [] });
+	const tasks = [{ id: 1, subject: "Standalone", status: "pending" }];
+	appendResult(h.manager, { tasks });
+	assert.equal(await h.call("list"), "No matching tasks");
+	assert.match(await h.call("list", { goalId: 0 }), /Standalone/);
+	appendResult(h.manager, { tasks, goals: [{ ...goal }] });
+	assert.match(await h.goal("get"), /Export CSV/);
+});
+
+test("empty custom goals still reserve IDs, but legacy snapshots without goals give way to results", async t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	for (const legacy of [true, false]) {
+		const manager = SessionManager.inMemory();
+		manager.appendCustomEntry("rpiv-todo-state", { tasks: [], nextId: 15, ...(legacy ? {} : { goals: [], nextGoalId: 8 }) });
+		t.mock.timers.tick(10);
+		appendResult(manager, { tasks: [{ id: 1, subject: "Latest", status: "pending" }], nextId: 10, nextGoalId: 12 });
+		const h = load(manager);
+		if (!legacy) {
+			assert.equal(await h.call("list"), "No matching tasks");
+			await load(manager).adopt();
+		}
+		assert.match(await h.call("list"), /Latest/);
+		assert.equal(await h.call("create", { subject: "Next" }), legacy ? "Created #10" : "Created #15");
+		assert.equal(await h.goal("create", objective), "Created active goal #12");
+	}
+});
+
+test("conflicting goal history rejects reads and writes without replacing the latest result", async () => {
+	const goals = [{ ...objective, status: "active", id: 1 }, { ...objective, status: "paused", id: 2 }];
+	const linked = { id: 1, subject: "Linked", status: "completed", goalId: 2 };
+	const standalone = { id: 2, subject: "Standalone", status: "pending" };
+	const tasks = [linked, standalone];
+	const conflicts: JsonValue[] = [
+		{ tasks: [standalone] }, { tasks: [{ ...standalone, id: linked.id }] }, { tasks: [{ ...linked, goalId: 1 }] },
+		{ tasks: [linked, { ...standalone, goalId: 2 }] }, { tasks: [linked, { ...standalone, blockedBy: [1] }] },
+		{ tasks: [...tasks, { ...linked, id: 3, goalId: 99 }] }, { tasks, goals: [] },
+		{ tasks, goals: [{ ...goals[0], subject: "Replacement" }, goals[1]] },
+	];
+	for (const details of conflicts) {
+		const h = load();
+		h.manager.appendCustomEntry("rpiv-todo-state", { sessionId: h.manager.getSessionId(), goals, tasks });
+		const leaf = appendResult(h.manager, details);
+		await assert.rejects(h.call("list"), /Invalid goal snapshot/);
+		await assert.rejects(h.call("create", { subject: "New" }), /Invalid goal snapshot/);
+		await assert.rejects(h.goal("pause"), /Invalid goal snapshot/);
+		assert.equal(h.manager.getLeafId(), leaf);
+	}
+});
+
+test("a valid task result cannot conceal a malformed local goal snapshot", async () => {
+	const h = load();
+	h.manager.appendCustomEntry("rpiv-todo-state", { sessionId: h.manager.getSessionId(), tasks: [], goals: [null] });
+	const leaf = appendResult(h.manager, { tasks: [] });
+	await assert.rejects(h.goal("create", objective), /Invalid goal snapshot/);
+	assert.equal(h.manager.getLeafId(), leaf);
+});
+
+test("foreign snapshots are masked before validating tasks or goals, even under a newer result", async () => {
+	const parent = { sessionId: "parent", tasks: [{ id: 1, subject: "Parent", status: "pending" }] };
+	for (const bad of [{ ...parent, tasks: null }, { ...parent, goals: [null] }]) {
+		for (const source of ["custom", "result", "mixed", "malformed result", "intermediate"]) {
+			const manager = SessionManager.inMemory();
+			if (source === "intermediate") {
+				manager.appendCustomEntry("rpiv-todo-state", { sessionId: manager.getSessionId(), goals: [], tasks: [] });
+				appendResult(manager, bad);
+				appendResult(manager, { tasks: [] });
+			} else if (source === "result") appendResult(manager, bad);
+			else manager.appendCustomEntry("rpiv-todo-state", bad);
+			if (source === "mixed") appendResult(manager, { tasks: parent.tasks });
+			if (source === "malformed result") appendResult(manager, { tasks: null });
+			const h = load(manager);
+			const mask = manager.getLeafEntry();
+			assert.ok(mask?.type === "custom" && mask.customType === "rpiv-todo-state");
+			assert.deepEqual(mask.data, { sessionId: manager.getSessionId(), parentSession: null, tasks: [], nextId: 1, forkMask: true });
+			assert.equal(await h.call("list"), "No matching tasks");
+			assert.equal(await h.show("import"), "No legacy list awaiting import.");
+			assert.equal(await h.call("create", { subject: "Child" }), "Created #1");
+		}
+	}
+});
 
 test("advertised todo and goal parameters stay within the combined schema budget", () => {
 	// Compact JSON bytes are a tokenizer-independent proxy, not a token count.
@@ -418,6 +655,15 @@ test("pause, block, switch and cancel preserve distinct task scopes", async () =
 	await assert.rejects(h.goal("resume", { id: 1 }), /read-only/);
 	await h.goal("resume", { id: 2 });
 	assert.equal(await h.call("list"), "[pending] #3 Third");
+});
+
+test("an explicit fork masks even a matching owner ID", async () => {
+	const h = load();
+	await h.goal("create", objective);
+	const child = load(h.manager, "fork");
+	assert.equal(await child.goal("list"), "No matching goals");
+	await child.call("create", { subject: "Child work" });
+	assert.match(await load(h.manager).call("list"), /Child work/);
 });
 
 test("tree navigation restores the objective and forks never inherit it", async () => {
