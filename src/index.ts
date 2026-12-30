@@ -2,7 +2,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type, type Static } from "typebox";
 import { requestTasks, restore, save } from "./state.ts";
 import { taskWidget } from "./widget.ts";
-import { apply, type Task } from "./tasks.ts";
+import { apply } from "./tasks.ts";
+import { completeGoals, completeTodo, goalReport, selectTasks, taskReport } from "./commands.ts";
+import { activeGoal, changeGoal, changeTask, scoped, summary, type Snapshot } from "./goals.ts";
 
 // A plain string enum works with providers that reject unions of literal schemas.
 function choices<const T extends readonly string[]>(values: T, options = {}) {
@@ -21,6 +23,7 @@ const fields = {
 const parameters = Type.Object({
 	action: choices(["create", "update", "list", "get", "delete", "clear"] as const),
 	id: Type.Optional(id),
+	goalId: Type.Optional(Type.Integer({ minimum: 0, description: "For list/get: another goal's ID, or 0 for standalone. Defaults to the active scope." })),
 	subject: Type.Optional(subject),
 	...fields,
 	tasks: Type.Optional(Type.Array(Type.Object({ subject, ...fields }), { minItems: 1 })),
@@ -33,56 +36,124 @@ const parameters = Type.Object({
 });
 
 export type Args = Static<typeof parameters>;
+const goalParameters = Type.Object({
+	action: choices(["create", "list", "get", "update", "pause", "resume", "block", "cancel", "complete"]),
+	id: Type.Optional(id),
+	subject: Type.Optional(subject),
+	description: Type.Optional(Type.String()),
+	acceptanceCriteria: Type.Optional(Type.Array(subject, { minItems: 1 })),
+	progress: Type.Optional(Type.String()),
+	reason: Type.Optional(Type.String()),
+	evidence: Type.Optional(Type.String()),
+	includeClosed: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
+export type GoalArgs = Static<typeof goalParameters>;
 
 export default function todo(pi: ExtensionAPI) {
 	let collapsed = false;
-	function display(ctx: ExtensionContext, tasks: Task[], newRequest = false) {
+	let goalChoices: Snapshot["goals"] = [];
+	function display(ctx: ExtensionContext, state: Snapshot, newRequest = false) {
+		goalChoices = state.goals;
 		if (ctx.mode !== "tui") return;
+		const goal = activeGoal(state);
+		const tasks = scoped(state);
 		const visible = newRequest ? tasks.filter(t => t.status !== "completed") : requestTasks(ctx, tasks);
-		ctx.ui.setWidget("pi-todo", taskWidget(visible, collapsed));
+		ctx.ui.setWidget("pi-todo", taskWidget(visible, collapsed, goal && summary(goal, tasks)));
 	}
 	pi.on("message_start", ({ message }, ctx) => {
 		// The new message may not yet be on the persisted branch.
 		if (ctx.mode === "tui" && message.role === "user" && !("customType" in message)) {
-			display(ctx, restore(pi, ctx).tasks, true);
+			display(ctx, restore(pi, ctx), true);
 		}
 	});
-	pi.on("session_start", (event, ctx) => display(ctx, restore(pi, ctx, event.reason === "fork").tasks));
-	pi.on("session_tree", (_event, ctx) => display(ctx, restore(pi, ctx).tasks));
-	pi.registerCommand("todos", {
-		description: "Show open tasks and work completed since your last request. Use /todos open, /todos all or /todos toggle.",
+	pi.on("session_start", (event, ctx) => display(ctx, restore(pi, ctx, event.reason === "fork")));
+	pi.on("session_tree", (_event, ctx) => display(ctx, restore(pi, ctx)));
+	function runGoal(ctx: ExtensionContext, args: GoalArgs, styled = false) {
+		const before = restore(pi, ctx);
+		if (before.recoverable && args.action === "create") {
+			throw new Error("A legacy list is awaiting a decision. Ask the user to run /todos import or /todos dismiss before creating a goal.");
+		}
+		const { state, text } = changeGoal(before, args);
+		if (state !== before) {
+			save(pi, ctx, state);
+			display(ctx, state);
+		}
+		if (styled && ctx.mode === "tui" && ctx.ui.theme) {
+			if (args.action === "list" || args.action === "get") return goalReport(ctx.ui.theme, state, args.id, args.includeClosed);
+			return ctx.ui.theme.fg("accent", text);
+		}
+		return text;
+	}
+	pi.registerCommand("goals", {
+		getArgumentCompletions: prefix => completeGoals(prefix, goalChoices),
+		description: "Show goals. Use /goals all, /goals <id>, /goals pause or /goals resume <id>.",
 		handler: async (args, ctx) => {
-			const { tasks, recoverable } = restore(pi, ctx);
-			if (args.trim() === "import") {
+			const arg = args.trim();
+			let op: GoalArgs;
+			if (!arg || arg === "all") op = { action: "list", includeClosed: !!arg };
+			else if (arg === "pause") op = { action: "pause" };
+			else if (/^resume [1-9]\d*$/.test(arg)) op = { action: "resume", id: Number(arg.slice(7)) };
+			else if (/^[1-9]\d*$/.test(arg)) op = { action: "get", id: Number(arg) };
+			else return ctx.ui.notify("Use /goals [all | <id> | pause | resume <id>]", "warning");
+			if ((op.action === "pause" || op.action === "resume") && !ctx.isIdle()) {
+				return ctx.ui.notify("Wait for the current turn to finish before switching goals.", "warning");
+			}
+			try { ctx.ui.notify(runGoal(ctx, op, true), "info"); }
+			catch (error) { ctx.ui.notify(String(error), "error"); }
+		},
+	});
+	pi.registerTool({
+		name: "goal", label: "Goal", parameters: goalParameters, executionMode: "sequential",
+		description: "Manage persistent objectives. Create with subject and acceptanceCriteria (strings). Get/update default to the active goal. Save progress with update. Pause before switching. Resume by id. Block/cancel require a reason. Complete requires no open tasks and verification evidence. List excludes closed goals unless includeClosed.",
+		promptSnippet: "Track an objective across messages and verify its acceptance criteria",
+		promptGuidelines: ["Use goal for explicit objectives that span tasks. Use goal get before verifying. Check each criterion and add missing todos or complete with evidence. Do not change success criteria, pause or cancel just to stop the loop."],
+		async execute(_id, args, _signal, _update, ctx) {
+			return { content: [{ type: "text", text: runGoal(ctx, args) }], details: { action: args.action } };
+		},
+	});
+	for (const name of ["todo", "todos"]) pi.registerCommand(name, {
+		getArgumentCompletions: completeTodo,
+		description: "Show tasks and recent progress. Tab lists filters and widget commands.",
+		handler: async (args, ctx) => {
+			const state = restore(pi, ctx);
+			const { recoverable } = state;
+			const arg = args.trim().toLowerCase();
+			if (arg === "import" || arg === "dismiss") {
 				if (!recoverable) return ctx.ui.notify("No legacy list awaiting import.", "info");
-				save(pi, ctx, recoverable.tasks, recoverable.nextId);
-				display(ctx, recoverable.tasks);
-				ctx.ui.notify("Imported legacy tasks into this session.", "info");
-			} else if (args.trim() === "toggle") {
+				if (!ctx.isIdle()) return ctx.ui.notify("Wait for the current turn to finish before changing the list.", "warning");
+				const chosen = arg === "import" ? recoverable : state;
+				save(pi, ctx, chosen);
+				display(ctx, chosen);
+				ctx.ui.notify(arg === "import" ? "Imported legacy tasks into this session." : "Kept the current list empty.", "info");
+			} else if (arg === "toggle") {
 				collapsed = !collapsed;
-				display(ctx, tasks);
+				display(ctx, state);
 			} else {
-				const view = args.trim() ? tasks : requestTasks(ctx, tasks);
-				ctx.ui.notify(apply(view, { action: "list", includeCompleted: !args.trim() || args.trim() === "all" }).text, "info");
+				try {
+					const view = selectTasks(ctx, state, arg);
+					const text = ctx.mode === "tui" && ctx.ui.theme ? taskReport(ctx.ui.theme, state, view, arg)
+						: apply(view, { action: "list", includeCompleted: true }).text;
+					ctx.ui.notify(text, "info");
+				} catch (error) { ctx.ui.notify(String(error), "warning"); }
 			}
 		},
 	});
 	pi.registerTool({
 		name: "todo",
 		label: "Todo",
-		description: "Manage session tasks. Create with subject or tasks[]. Update, get or delete by id. List shows pending and in_progress together by default. Use includeCompleted for history. Clear deletes all tasks.",
+		description: "Manage session tasks. Create with subject or tasks[]. Update, get or delete by id. List shows pending and in_progress together by default. Use includeCompleted for history. Create, update, delete and clear affect only the active goal, or standalone work when no goal is active. Clear deletes all tasks in that scope.",
 		promptSnippet: "Track multi-step work and list open tasks in one call",
 		promptGuidelines: ["Use todo for multi-step work. Mark a task in_progress when starting and completed when verified. Use list without filters to see all open work."],
 		parameters,
 		executionMode: "sequential",
 		async execute(_callId, args, _signal, _update, ctx) {
 			const before = restore(pi, ctx);
-			const { tasks, text } = apply(before.tasks, args, before.nextId);
-			if (tasks !== before.tasks) {
+			const { state, text } = changeTask(before, args);
+			if (state !== before) {
 				const completedId = args.action === "update" && args.status === "completed"
 					&& before.tasks.find(t => t.id === args.id)?.status !== "completed" ? args.id : undefined;
-				save(pi, ctx, tasks, before.nextId, completedId);
-				display(ctx, tasks);
+				save(pi, ctx, state, completedId);
+				display(ctx, state);
 			}
 			return { content: [{ type: "text", text }], details: { action: args.action } };
 		},

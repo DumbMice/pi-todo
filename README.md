@@ -9,7 +9,42 @@ A task list for the [pi coding agent](https://pi.dev). **You see what just finis
 
 ![The pi-todo widget in Alacritty, with two open tasks and two completed since the latest request](docs/widget.png)
 
-Checkmarks stay on screen until your next request, even after the last task finishes. The agent’s default `list` call skips completed work. In a session with 314 completed tasks and three open ones, that means **3 rows instead of 317**.
+Checkmarks stay on screen until your next request or a change of goal, even after the last task finishes. The agent’s default `list` call skips completed work. In a session with 314 completed tasks and three open ones, that means **3 rows instead of 317**.
+
+## Experimental goals (`feature/goals` only)
+
+The npm release below does **not** include goals. Use matching `feature/goals` checkouts of both projects in a fresh session. From `pi-todo`, with the loop checkout next to it:
+
+```sh
+npm ci
+./node_modules/.bin/pi --no-extensions --no-session -e ./src/index.ts -e ../pi-todo-loop/src/index.ts
+```
+
+Try this prompt:
+
+```text
+Create a goal to verify the CSV export. The acceptance criteria are that quotes
+round-trip and the test suite passes. Track the steps with todo. Save your
+findings in goal progress, then verify each criterion before completing the goal.
+```
+
+A goal is an objective, independent of any one user message. Only one goal can be active. New todos belong to it automatically. With no active goal the tool and loop return to standalone work, including any unfinished standalone tasks. A paused or blocked goal needs explicit resumption. Closing a goal never activates another goal automatically.
+
+| Action | Example |
+| --- | --- |
+| Start an objective | `goal({action:"create", subject:"Export CSV", acceptanceCriteria:["Quotes round-trip", "Tests pass"]})` |
+| Read the objective and progress | `goal({action:"get"})` |
+| Save a checkpoint | `goal({action:"update", progress:"Fixture added. Run the round-trip test next."})` |
+| Pause or wait | `goal({action:"pause"})` or `goal({action:"block", reason:"Need a fixture"})` |
+| Return to a goal | `goal({action:"resume", id:1})` |
+| Verify and finish | `goal({action:"complete", evidence:"The quoted CSV fixture round-tripped and 12 tests passed."})` |
+| Archive without success | `goal({action:"cancel", reason:"User withdrew the request"})` |
+
+`/goals` lists unfinished goals. `/goals all` includes archived ones. `/goals 1` shows details. Use `/goals pause` and `/goals resume 1` to switch while pi is idle. Pausing, blocking, cancelling or completing the active goal returns the widget to standalone tasks. Cancelling a paused goal by ID leaves the active goal unchanged. `goal list` accepts `includeClosed: true`. Task IDs stay unique across goals. `todo list` and `todo get` accept `goalId` to inspect another scope, including `0` for standalone tasks. Writes, dependencies, and `clear` stay inside the current scope. `/todos all` includes all scopes.
+
+When the last task closes, the goal stays active. If the model stops, the matching loop asks it to check the criteria and either provide evidence, add missing tasks, or report a blocker. This also applies to an empty goal. The tool enforces no open tasks and nonempty evidence, **not the truth of the evidence**. Goal blocking is persistent. `todo_loop_block` instead suspends continuation temporarily without changing the goal's status.
+
+Use a separate session for the experiment. Older versions do not understand goal membership and can drop it when writing tasks. For persistent testing, replace `--no-session` with a new `--session-dir` and keep both feature branches loaded.
 
 ## Quick start
 
@@ -47,17 +82,24 @@ pi --no-extensions -e npm:@dumbmice/pi-todo --no-session
 
 ## Commands
 
+On `feature/goals`, `/todo` and `/todos` are aliases. Type either command followed by a space to see suggestions. Press Tab to complete a filter and Enter to run it. `/goals` also suggests goal IDs and resumable goals. The terminal groups `/todo all` by goal and uses the active theme. The agent still receives plain text.
+
 | Command | What it does |
 | --- | --- |
-| `/todos` | Show all open tasks and everything completed since your latest request. |
+| `/todos` | Show open tasks and recent completions in the current scope. |
 | `/todos open` | Show only unfinished tasks. |
-| `/todos all` | Include earlier completions on this branch. |
+| `/todos all` | Show non-deleted tasks from all scopes, grouped by goal. Use `/goals all` to include empty goals. |
+| `/todos active` | Show in-progress tasks in the current scope. |
+| `/todos pending` | Show waiting tasks, including ones with prerequisites. |
+| `/todos blocked` | Show tasks waiting on prerequisites. |
+| `/todos completed` | Show completed tasks in the current scope. |
 | `/todos toggle` | Collapse or expand the widget above the editor. |
 | `/todos import` | Adopt a legacy list after a [migration warning](#legacy-sessions). |
+| `/todos dismiss` | Decline a pending legacy import and start empty. |
 
 The widget shows up to four open tasks and the three most recent completions, newest first. `▶` marks active work, `○` pending tasks, `◇` tasks waiting on prerequisites, and `✓` completed work. IDs after `←` identify prerequisites.
 
-The collapsed view keeps the first active task visible. Below 36 columns the widget hides the ID column and, while work is open, the completed count. These display limits do not affect `/todos` or the agent’s tool results.
+The collapsed view keeps the first active task visible. Below 36 columns the widget hides the ID column and the standalone completed count while work is open. Goal headings retain their progress fraction when space permits. These display limits do not affect `/todos` or the agent’s tool results.
 
 ## Agent tool
 
@@ -119,7 +161,7 @@ A fork starts with its own list. When pi copies a parent’s `pi-todo` entries, 
 
 `rpiv-todo` snapshots lack session IDs. Ordinary saved sessions keep their tasks. Importing history does not mark old completions as recent.
 
-If an in-memory session starts with a legacy snapshot that may belong to its parent, the widget starts empty and pi warns you. Run `/todos import` **before changing the list** to adopt the snapshot and preserve its IDs. Import cannot overwrite newer work.
+If an in-memory session starts with a legacy snapshot that may belong to its parent, the widget starts empty and pi warns you. Run `/todos import` **before changing the list** to adopt the snapshot and preserve its IDs. Import cannot overwrite newer work. Before creating a goal, resolve a pending import while idle with `/todos import` or `/todos dismiss`.
 
 <details>
 <summary>How pi-todo recognizes inherited legacy tasks</summary>
@@ -154,4 +196,6 @@ npm ci
 npm test
 npm run typecheck
 npm pack --dry-run
+# Requires the matching pi-todo-loop feature checkout. Uses a scripted provider.
+node test/integration/goals.mjs
 ```

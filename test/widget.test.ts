@@ -33,6 +33,49 @@ test("the widget highlights active work, identifies blockers and summarizes over
 	assert.match(finished[1], /✓ Previous task/);
 });
 
+const goal = { id: 8, subject: "Ship release", done: 5, total: 11 };
+
+test("goal progress counts all completions but only recent ones appear below open work", () => {
+	const lines = taskWidget(tasks, false, goal)!(null, theme).render(90);
+	const rows = lines.map(plain);
+	assert.match(rows[0], /◆ Ship release +5\/11/);
+	assert.match(rows[1], /▶ #12 +Testing/);
+	assert.match(rows[2], /◇ #2 +Release +← #12/);
+	assert.match(rows[5], /✓ #1 +Previous task/);
+	assert.match(lines[5], /\x1b\[9mPrevious task\x1b\[29m/);
+	assert.match(rows[6], /2 more.*\/todos/);
+	assert.doesNotMatch(taskWidget(tasks, false)!(null, theme).render(90).join(""), /\x1b\[9m/);
+	const collapsed = taskWidget(tasks, true, goal)!(null, theme).render(90).map(plain);
+	assert.equal(collapsed.length, 1);
+	assert.match(collapsed[0], /◆ Ship release +5\/11.*▶ Testing/);
+});
+
+test("a goal awaiting verification stays visible after recent completions clear", () => {
+	const finished = { ...goal, done: 11 };
+	const rows = taskWidget([tasks[0]], false, finished)!(null, theme).render(60).map(plain);
+	assert.match(rows[0], /◆ Ship release +11\/11 +verification pending/);
+	assert.match(rows[1], /✓ #1 +Previous task/);
+	for (const collapsed of [true, false]) {
+		assert.deepEqual(taskWidget([], collapsed, finished)!(null, theme).render(60).map(plain), [rows[0]]);
+	}
+});
+
+test("goal titles are sanitized and leave room for progress in compact mode", () => {
+	const subject = "Ship\n\x1b[31m\u202e中文\u2028👩‍💻".repeat(5);
+	for (const collapsed of [true, false]) {
+		const widget = taskWidget(tasks, collapsed, { ...goal, subject })!(null, theme);
+		const heading = plain(widget.render(32)[0]);
+		assert.match(heading, /◆ Ship.*… +5\/11/);
+		if (collapsed) assert.match(heading, /▶ Test/);
+		for (let width = 90; width >= 1; width--) {
+			for (const line of widget.render(width)) {
+				assert.ok(visibleWidth(line) <= width, `overflow at width ${width}`);
+				assert.doesNotMatch(line, /[\r\n\u2028\u202e]|\x1b\[31m/);
+			}
+		}
+	}
+});
+
 for (const collapsed of [true, false]) {
 	test(`resizing keeps styled lines within terminal columns (collapsed: ${collapsed})`, () => {
 		const widget = taskWidget(tasks, collapsed)!(null, theme);

@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Task } from "./tasks.ts";
+import { validateGoals, type Snapshot } from "./goals.ts";
 
 // pi-todo-loop 0.4.4 reads this envelope directly from the active branch.
 const key = "rpiv-todo-state";
@@ -19,13 +20,13 @@ function validTasks(value: unknown): value is Task[] {
 	return value.every(t => !t.blockedBy || t.blockedBy.every((id: number) => id !== t.id && ids.has(id) && !deleted.has(id)));
 }
 
-function reserve(tasks: Task[], minimum: number) {
+function reserve(tasks: { id: number }[], minimum: number) {
 	return tasks.reduce((n, task) => Math.max(n, task.id + 1), minimum);
 }
 
-export function save(pi: ExtensionAPI, ctx: ExtensionContext, tasks: Task[], minimum = 1, completedId?: number) {
-	const nextId = reserve(tasks, minimum);
-	pi.appendEntry(key, { sessionId: ctx.sessionManager.getSessionId(), tasks, nextId,
+export function save(pi: ExtensionAPI, ctx: ExtensionContext, state: Snapshot, completedId?: number) {
+	const { tasks, nextId, goals, nextGoalId } = state;
+	pi.appendEntry(key, { sessionId: ctx.sessionManager.getSessionId(), tasks, nextId, goals, nextGoalId,
 		...(completedId === undefined ? {} : { completedId }) });
 }
 
@@ -55,7 +56,7 @@ export function requestTasks(ctx: ExtensionContext, tasks: Task[]): Task[] {
 	return open;
 }
 
-type Snapshot = { tasks: Task[]; nextId: number };
+const empty = (): Snapshot => ({ tasks: [], nextId: 1, goals: [], nextGoalId: 1 });
 
 export function restore(pi: ExtensionAPI, ctx: ExtensionContext, fork = false): Snapshot & { recoverable?: Snapshot } {
 	const manager = ctx.sessionManager;
@@ -67,7 +68,7 @@ export function restore(pi: ExtensionAPI, ctx: ExtensionContext, fork = false): 
 		if (entry.type === "custom" && entry.customType === key) raw = entry.data;
 		else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "todo") raw = entry.message.details;
 		else continue;
-		const data = raw as { sessionId?: string; tasks?: unknown; nextId?: number; recoverId?: string } | undefined;
+		const data = raw as { sessionId?: string; tasks?: unknown; nextId?: number; recoverId?: string; goals?: unknown; nextGoalId?: number } | undefined;
 		// Ordinary tool acknowledgements contain only an action. Custom entries must be snapshots.
 		if (entry.type === "message" && !["tasks", "nextId", "sessionId"].some(field => Object.hasOwn(data ?? {}, field))) continue;
 		if (!data || !validTasks(data.tasks) || (data.sessionId !== undefined && (typeof data.sessionId !== "string" || !data.sessionId.trim()))) {
@@ -75,10 +76,13 @@ export function restore(pi: ExtensionAPI, ctx: ExtensionContext, fork = false): 
 		}
 		const sessionId = manager.getSessionId();
 		const minimum = typeof data.nextId === "number" && Number.isSafeInteger(data.nextId) && data.nextId > 0 ? data.nextId : 1;
-		const snapshot = { tasks: data.tasks, nextId: reserve(data.tasks, minimum) };
+		const goals = data.goals === undefined ? [] : data.goals;
+		validateGoals(goals, data.tasks);
+		const goalMinimum = typeof data.nextGoalId === "number" && Number.isSafeInteger(data.nextGoalId) && data.nextGoalId > 0 ? data.nextGoalId : 1;
+		const snapshot: Snapshot = { tasks: data.tasks, nextId: reserve(data.tasks, minimum), goals, nextGoalId: reserve(goals, goalMinimum) };
 		if (recoverId) {
 			if (entry.id !== recoverId || data.sessionId !== undefined) throw new Error("Legacy task source changed.");
-			return { tasks: [], nextId: 1, recoverable: snapshot };
+			return { ...empty(), recoverable: snapshot };
 		}
 		if (data.sessionId === sessionId && data.recoverId && !data.tasks.length) {
 			recoverId = data.recoverId;
@@ -105,11 +109,11 @@ export function restore(pi: ExtensionAPI, ctx: ExtensionContext, fork = false): 
 			pi.appendEntry(key, { sessionId, tasks: [], nextId: 1, forkMask: true, ...(ambiguous ? { recoverId: entry.id } : {}) });
 			if (ambiguous) {
 				ctx.ui.notify("Legacy tasks may belong to a parent session. Use /todos import before creating tasks to adopt them.", "warning");
-				return { tasks: [], nextId: 1, recoverable: snapshot };
+				return { ...empty(), recoverable: snapshot };
 			}
-			return { tasks: [], nextId: 1 };
+			return empty();
 		}
 		return snapshot;
 	}
-	return { tasks: [], nextId: 1 };
+	return empty();
 }

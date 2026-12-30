@@ -1,7 +1,7 @@
 import type { Args } from "./index.ts";
 
 type Draft = NonNullable<Args["tasks"]>[number];
-export type Task = Draft & { id: number; status: "pending" | "in_progress" | "completed" | "deleted" };
+export type Task = Draft & { id: number; goalId?: number; status: "pending" | "in_progress" | "completed" | "deleted" };
 
 function label(value?: string) {
 	if (!value?.trim()) throw new Error("Provide a nonempty subject.");

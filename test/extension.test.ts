@@ -8,33 +8,47 @@ import todo from "../src/index.ts";
 import type { taskWidget } from "../src/widget.ts";
 
 function load(manager = SessionManager.inMemory(), reason = "startup") {
-	let tool: any;
-	let command: any;
+	const tools: Record<string, any> = {};
+	const commands: Record<string, any> = {};
 	let widget: string[] | undefined;
 	let notice = "";
 	const hooks: Record<string, (event: object, ctx: object) => void> = {};
-	const ctx = { sessionManager: manager, mode: "tui", ui: {
+	let idle = true;
+	const ctx = { sessionManager: manager, mode: "tui", isIdle: () => idle, ui: {
 		notify: (text: string) => { notice = text; },
 		setWidget: (_: string, factory: ReturnType<typeof taskWidget>) => {
 			widget = factory?.(null, { fg: (_, s) => s, bold: s => s }).render(90);
 		},
 	} };
 	const api: Pick<ExtensionAPI, "registerTool" | "registerCommand" | "on" | "appendEntry"> = {
-		registerTool: t => { tool = t; },
-		registerCommand: (_, c) => { command = c; },
+		registerTool: t => { tools[t.name] = t; },
+		registerCommand: (name, c) => { commands[name] = c; },
 		on: (event: string, handler: any) => { hooks[event] = handler; return () => { delete hooks[event]; }; },
 		appendEntry: (key, data) => manager.appendCustomEntry(key, data),
 	};
 	todo(api as ExtensionAPI);
 	hooks.session_start({ reason }, ctx);
+	const tool = tools.todo;
+	const command = commands.todos;
 	assert.equal(tool.name, "todo");
+	assert.equal(tools.goal.name, "goal");
 	return {
 		manager, widget: () => widget, toggle: () => command.handler("toggle", ctx),
+		setIdle(value: boolean) { idle = value; },
 		tree: () => hooks.session_tree({}, ctx),
 		request() {
 			const message = { role: "user" as const, content: "Continue", timestamp: Date.now() };
 			hooks.message_start({ message }, ctx);
 			return manager.appendMessage(message);
+		},
+		complete(name: string, prefix: string) {
+			return commands[name].getArgumentCompletions(prefix)?.map((item: { value: string }) => item.value) ?? [];
+		},
+		async goals(args = "") { await commands.goals.handler(args, ctx); return notice; },
+		async goal(action: string, args = {}) {
+			const result = await tools.goal.execute("call", { action, ...args }, undefined, undefined, ctx);
+			assert.deepEqual(result.details, { action });
+			return result.content[0].text as string;
 		},
 		async show(args = "") { await command.handler(args, ctx); return notice; },
 		adopt: () => command.handler("import", ctx),
@@ -212,6 +226,144 @@ test("recent rows are capped and newest first without losing open rows", async (
 	assert.match(rows[5], /Task 3/);
 	assert.doesNotMatch(rows.join(" "), /Task 4/);
 	assert.match(await h.show(), /Task 4/);
+});
+
+const objective = { subject: "Export CSV", acceptanceCriteria: ["Quotes round-trip", "Tests pass"] };
+
+test("goals survive messages and compaction, require verification, and isolate archived work", async () => {
+	const h = load();
+	h.request();
+	await h.call("create", { subject: "Independent" });
+	await h.goal("create", objective);
+	assert.match(h.widget()!.join(" "), /Export CSV.*verification pending/);
+	assert.equal(await h.call("list"), "No matching tasks");
+	assert.match(await h.call("list", { goalId: 0 }), /Independent/);
+	await h.call("create", { subject: "Test escaping" });
+	await assert.rejects(h.call("update", { id: 2, blockedBy: [1] }), /Unknown dependency/);
+	await assert.rejects(h.goal("complete", { evidence: "no" }), /open tasks/);
+	await h.goal("update", { progress: "Added fixture" });
+	h.request();
+	h.manager.appendCompaction("summary", null, 1000);
+	const resumed = load(h.manager);
+	const info = JSON.parse(await resumed.goal("get"));
+	assert.deepEqual(info.acceptanceCriteria, objective.acceptanceCriteria);
+	assert.equal(info.progress, "Added fixture");
+	assert.match(await resumed.call("list"), /#2 Test escaping/);
+	await resumed.call("update", { id: 2, status: "completed" });
+	assert.match(resumed.widget()!.join(" "), /1\/1.*verification pending/);
+	await assert.rejects(resumed.goal("complete", { evidence: " " }), /evidence/);
+	await resumed.goal("complete", { evidence: "CSV round-trip tests passed" });
+	assert.equal(await resumed.goal("list"), "No matching goals");
+	assert.match(await resumed.goals("all"), /completed/);
+	assert.match(await resumed.goal("get", { id: 1 }), /round-trip tests passed/);
+	assert.match(await resumed.call("list"), /Independent/);
+	await assert.rejects(resumed.call("clear", { goalId: 1 }), /scope/);
+	await resumed.call("clear");
+	assert.match(await resumed.call("list", { goalId: 1, includeCompleted: true }), /Test escaping/);
+});
+
+test("pause, block, switch and cancel preserve distinct task scopes", async () => {
+	const h = load();
+	await assert.rejects(h.goal("create", { subject: "No criteria" }), /acceptanceCriteria/);
+	await h.goal("create", objective);
+	await h.call("create", { tasks: [{ subject: "First" }, { subject: "Second" }] });
+	await assert.rejects(h.goal("create", objective), /Pause/);
+	await h.goals("pause");
+	assert.equal(await h.call("list"), "No matching tasks");
+	await h.goal("create", { ...objective, subject: "Another goal" });
+	await h.call("create", { subject: "Third" });
+	await assert.rejects(h.call("delete", { id: 1 }), /existing task/);
+	await assert.rejects(h.goal("block"), /reason/);
+	await h.goal("block", { reason: "Waiting for data" });
+	assert.match(await h.goals("2"), /Waiting for data/);
+	await h.goals("resume 1");
+	assert.match(await h.call("list"), /First/);
+	await h.call("clear");
+	await h.goal("cancel", { reason: "Out of scope" });
+	await assert.rejects(h.goal("resume", { id: 1 }), /read-only/);
+	await h.goal("resume", { id: 2 });
+	assert.equal(await h.call("list"), "[pending] #3 Third");
+});
+
+test("tree navigation restores the objective and forks never inherit it", async () => {
+	const h = load();
+	await h.goal("create", objective);
+	const first = h.manager.getLeafId()!;
+	await h.goal("pause");
+	h.manager.branch(first);
+	h.tree();
+	assert.match(await h.goal("get"), /Export CSV/);
+	h.manager.createBranchedSession(first);
+	const child = load(h.manager, "fork");
+	assert.equal(await child.goal("list"), "No matching goals");
+	assert.match(await child.goal("create", objective), /#1/);
+});
+
+test("reject orphaned or cross-goal tasks and multiple active goals", async () => {
+	const goal = { ...objective, status: "active", id: 1 };
+	const task = { subject: "Task", status: "pending", id: 1, goalId: 1 };
+	for (const data of [{ goals: [], tasks: [task] }, { goals: [goal, { ...goal, id: 2 }], tasks: [] },
+		{ goals: [goal], tasks: [task, { id: 2, status: "pending", subject: "Other", blockedBy: [1] }] }]) {
+		const h = load();
+		const leaf = h.manager.appendCustomEntry("rpiv-todo-state", data);
+		await assert.rejects(h.call("create", { subject: "New" }), /Invalid goal snapshot/);
+		assert.equal(h.manager.getLeafId(), leaf);
+	}
+});
+
+test("both todo commands complete filters, goals offer current IDs and resumable choices", async () => {
+	const h = load();
+	for (const name of ["todo", "todos"]) {
+		assert.deepEqual(h.complete(name, "a"), ["all", "active"]);
+		assert.deepEqual(h.complete(name, "C"), ["completed"]);
+		assert.deepEqual(h.complete(name, "unrecognized"), []);
+	}
+	await h.goal("create", objective);
+	assert.ok(h.complete("goals", "").includes("pause"));
+	assert.deepEqual(h.complete("goals", "1"), ["1"]);
+	await h.goals("pause");
+	assert.deepEqual(h.complete("goals", "res"), ["resume 1"]);
+	await h.goals("resume 1");
+	assert.deepEqual(h.complete("goals", "res"), []);
+	await h.call("create", { subject: "First" });
+	await h.call("create", { subject: "Second", blockedBy: [1] });
+	assert.match(await h.show("blocked"), /Second/);
+	assert.doesNotMatch(await h.show("blocked"), /First/);
+	assert.match(await h.show("unknown"), /Use \/todos/);
+});
+
+test("an in-flight turn keeps its original scope even if a user tries switching goals", async () => {
+	const h = load();
+	await h.goal("create", objective);
+	await h.call("create", { subject: "First goal" });
+	h.setIdle(false);
+	assert.match(await h.goals("pause"), /Wait for the current turn/);
+	assert.match(await h.goals("1"), /Export CSV/);
+	assert.match(await h.call("list"), /First goal/);
+	h.setIdle(true);
+	await h.goals("pause");
+	h.setIdle(false);
+	assert.match(await h.goals("resume 1"), /Wait for the current turn/);
+	await h.call("clear");
+	assert.match(await h.call("list", { goalId: 1 }), /First goal/);
+});
+
+test("a new goal cannot silently discard an ambiguous legacy list", async t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	for (const choice of ["import", "dismiss"]) {
+		const manager = SessionManager.inMemory();
+		manager.appendCustomEntry("rpiv-todo-state", { tasks: [{ id: 1, subject: "Legacy", status: "pending" }] });
+		const h = load(manager);
+		const leaf = manager.getLeafId();
+		await assert.rejects(h.goal("create", objective), /import or \/todos dismiss/);
+		h.setIdle(false);
+		assert.match(await h.show(choice), /Wait for the current turn/);
+		assert.equal(manager.getLeafId(), leaf);
+		h.setIdle(true);
+		await h.show(choice);
+		await h.goal("create", objective);
+		assert.equal(await h.call("list", { goalId: 0 }), choice === "import" ? "[pending] #1 Legacy" : "No matching tasks");
+	}
 });
 
 test("a rejected mutation persists nothing", async () => {
