@@ -236,6 +236,95 @@ test("recent rows are capped and newest first without losing open rows", async (
 
 const objective = { subject: "Export CSV", acceptanceCriteria: ["Quotes round-trip", "Tests pass"] };
 
+test("goal create saves pending task drafts in one snapshot and allocates global task IDs", async () => {
+	const h = load();
+	const draft = { subject: "Write exporter", description: "Handle quotes", activeForm: "Writing CSV",
+		owner: "dev", metadata: { format: "csv" } };
+	assert.equal(await h.goal("create", { ...objective, tasks: [draft, { subject: "Test escaping" }] }),
+		"Created active goal #1; tasks #1, #2");
+	assert.equal(h.manager.getBranch().length, 1);
+	const resumed = load(h.manager);
+	assert.equal(JSON.parse(await resumed.goal("get")).total, 2);
+	assert.deepEqual(JSON.parse(await resumed.call("get", { id: 1 })), { ...draft, id: 1, goalId: 1, status: "pending" });
+	assert.equal(await resumed.call("list"), "[pending] #1 Write exporter\n[pending] #2 Test escaping");
+	await resumed.goal("pause");
+	assert.equal(await resumed.goal("create", { ...objective, tasks: [{ subject: "Review" }] }),
+		"Created active goal #2; tasks #3");
+	assert.equal(await resumed.call("list"), "[pending] #3 Review");
+});
+
+test("invalid goal task drafts and tasks on non-create actions never partially persist", async () => {
+	const h = load();
+	await h.call("create", { subject: "Standalone" });
+	const first = h.manager.getLeafId();
+	const tasks = [{ subject: "Plan" }];
+	for (const invalid of [{ subject: " " }, { subject: "Cross-scope dependency", blockedBy: [1] }]) {
+		await assert.rejects(h.goal("create", { ...objective, tasks: [...tasks, invalid] }));
+		assert.equal(h.manager.getLeafId(), first);
+	}
+	assert.equal(await h.goal("list"), "No matching goals");
+	assert.equal(await h.call("list"), "[pending] #1 Standalone");
+	await h.goal("create", objective);
+	const leaf = h.manager.getLeafId();
+	await assert.rejects(h.goal("update", { progress: "Started", tasks }), /tasks/);
+	await assert.rejects(h.goal("list", { tasks }), /tasks/);
+	assert.equal(h.manager.getLeafId(), leaf);
+	assert.equal(await h.call("list"), "No matching tasks");
+});
+
+test("startNextId completes open work, releases dependents and starts the next task in one snapshot", async () => {
+	for (const status of ["pending", "in_progress"]) {
+		const h = load();
+		h.request();
+		await h.goal("create", objective);
+		await h.call("create", { subject: "Write exporter" });
+		if (status === "in_progress") await h.call("update", { id: 1, status });
+		await h.call("create", { tasks: [{ subject: "Test", blockedBy: [1] }, { subject: "Review", blockedBy: [1] }] });
+		const count = h.manager.getBranch().length;
+		await h.call("update", { id: 1, status: "completed", startNextId: 2 });
+		assert.equal(h.manager.getBranch().length, count + 1);
+		const entry = h.manager.getLeafEntry();
+		assert.ok(entry?.type === "custom" && entry.customType === "rpiv-todo-state");
+		assert.equal((entry.data as any).completedId, 1);
+		const resumed = load(h.manager);
+		assert.equal(await resumed.call("list", { includeCompleted: true }),
+			"[completed] #1 Write exporter\n[in_progress] #2 Test\n[pending] #3 Review");
+		assert.match(resumed.widget()!.join(" "), /✓ #1 .*Write exporter/);
+		resumed.request();
+		assert.doesNotMatch(resumed.widget()!.join(" "), /Write exporter/);
+	}
+});
+
+test("invalid startNextId transitions leave both tasks and dependencies unchanged", async () => {
+	const h = load();
+	await h.call("create", { subject: "Standalone" });
+	await h.goal("create", objective);
+	await h.call("create", { tasks: [{ subject: "Source" }, { subject: "Next" }] });
+	await h.call("create", { subject: "Blocked", blockedBy: [2, 3] });
+	await h.call("create", { tasks: [{ subject: "Started" }, { subject: "Done" }, { subject: "Gone" }] });
+	await h.call("update", { id: 5, status: "in_progress" });
+	await h.call("update", { id: 6, status: "completed" });
+	await h.call("delete", { id: 7 });
+	const all = { includeCompleted: true, includeDeleted: true };
+	const before = await h.call("list", all);
+	const leaf = h.manager.getLeafId();
+	const advance = (id: number, startNextId: number) => h.call("update", { id, status: "completed", startNextId });
+	await assert.rejects(advance(2, 2), /different/);
+	await assert.rejects(advance(6, 3), /open/);
+	await assert.rejects(advance(7, 3), /deleted/);
+	await assert.rejects(advance(4, 3), /unblocked/);
+	await assert.rejects(advance(2, 4), /prerequisites/);
+	await assert.rejects(advance(2, 1), /scope/);
+	await assert.rejects(advance(1, 3), /existing task/);
+	for (const target of [5, 6, 7]) await assert.rejects(advance(2, target), /pending/);
+	await assert.rejects(h.call("list", { status: "completed", startNextId: 3 }), /startNextId/);
+	await assert.rejects(h.call("update", { id: 2, status: "in_progress", startNextId: 3 }), /startNextId/);
+	await assert.rejects(h.call("update", { id: 2, description: "Edit", startNextId: 3 }), /startNextId/);
+	assert.equal(h.manager.getLeafId(), leaf);
+	assert.equal(await load(h.manager).call("list", all), before);
+	assert.equal(await h.call("list", { goalId: 0 }), "[pending] #1 Standalone");
+});
+
 test("goals survive messages and compaction, require verification, and isolate archived work", async () => {
 	const h = load();
 	h.request();

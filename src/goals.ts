@@ -57,6 +57,7 @@ export function summary(goal: Goal, tasks: Task[]) {
 
 export function changeGoal(state: Snapshot, args: GoalArgs): { state: Snapshot; text: string } {
 	const { action } = args;
+	if (args.tasks !== undefined && action !== "create") throw new Error("Use tasks only with goal create.");
 	const current = activeGoal(state);
 	if (action === "list") {
 		const rows = state.goals.filter(g => args.includeClosed || !["completed", "cancelled"].includes(g.status));
@@ -73,7 +74,12 @@ export function changeGoal(state: Snapshot, args: GoalArgs): { state: Snapshot; 
 		if (!Number.isSafeInteger(id + 1)) throw new Error("No goal IDs available.");
 		const goal: Goal = { id, subject: required(args.subject, "a subject"), status: "active",
 			acceptanceCriteria: args.acceptanceCriteria.map(s => s.trim()), description: args.description, progress: args.progress };
-		return { state: { ...state, goals: [...state.goals, goal], nextGoalId: id + 1 }, text: `Created active goal #${id}` };
+		const created = { ...state, goals: [...state.goals, goal], nextGoalId: id + 1 };
+		const text = `Created active goal #${id}`;
+		if (args.tasks === undefined) return { state: created, text };
+		const batch = changeTask(created, { action: "create", tasks: args.tasks });
+		const ids = batch.state.tasks.slice(state.tasks.length).map(t => `#${t.id}`);
+		return { state: batch.state, text: `${text}; tasks ${ids.join(", ")}` };
 	}
 	const goal = state.goals.find(g => g.id === (args.id ?? current?.id));
 	if (!goal) throw new Error("Specify a goal id or create an active goal first.");

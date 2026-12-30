@@ -8,6 +8,15 @@ const create = { action: "create", subject: "CSV export", acceptanceCriteria: cr
 type Step = [string, ToolCall["arguments"], string?] | null;
 const verify = "check its acceptance criteria";
 const scenarios: Record<string, Step[]> = {
+	handoff: [
+		["goal", { ...create, tasks: [{ subject: "Add fixture" }, { subject: "Run test" }] }],
+		["todo", { action: "update", id: 1, status: "in_progress" }],
+		["todo", { action: "update", id: 1, status: "completed", startNextId: 2 }], null,
+		["todo", { action: "list" }, "Continue with the open todo tasks"],
+		["todo", { action: "update", id: 2, status: "completed" }], null,
+		["goal", { action: "get" }, verify],
+		["goal", { action: "complete", evidence: "Fixture and round-trip verified in simulation." }], null,
+	],
 	verify: [
 		["goal", create], ["todo", { action: "create", subject: "Add fixture" }], null,
 		["todo", { action: "list" }, "Continue with the open todo tasks"],

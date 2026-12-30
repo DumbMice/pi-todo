@@ -52,7 +52,10 @@ function patch(t: Task, draft: Partial<Draft>): Task {
 }
 
 export function apply(tasks: Task[], args: Args, minimumId = 1): { tasks: Task[]; text: string } {
-	const { action, status } = args;
+	const { action, status, startNextId } = args;
+	if (startNextId !== undefined && (action !== "update" || status !== "completed")) {
+		throw new Error("Use startNextId only with update and status completed.");
+	}
 	if (action === "list") {
 		const rows = tasks.filter(t => visible(t, args)).map(row);
 		return { tasks, text: rows.join("\n") || "No matching tasks" };
@@ -98,5 +101,15 @@ export function apply(tasks: Task[], args: Args, minimumId = 1): { tasks: Task[]
 		if (closed && t.blockedBy?.includes(next.id)) return { ...t, blockedBy: t.blockedBy.filter(id => id !== next.id) };
 		return t;
 	});
-	return { tasks: updated, text: `#${next.id} ${next.status}` };
+	const text = `#${next.id} ${next.status}`;
+	if (startNextId === undefined) return { tasks: updated, text };
+	if (current.status === "completed" || current.blockedBy?.length) {
+		throw new Error("Finish an open, unblocked task before starting the next one.");
+	}
+	// Check readiness after releasing dependents. Neither intermediate list is persisted.
+	if (updated.find(t => t.id === startNextId)?.status !== "pending") {
+		throw new Error("Choose a different pending task in this scope for startNextId.");
+	}
+	const started = apply(updated, { action: "update", id: startNextId, status: "in_progress" });
+	return { tasks: started.tasks, text: `${text}; ${started.text}` };
 }

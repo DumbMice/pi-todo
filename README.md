@@ -20,6 +20,8 @@ npm ci
 ./node_modules/.bin/pi --no-extensions --no-session -e ./src/index.ts -e ../pi-todo-loop/src/index.ts
 ```
 
+Skip tracking for a trivial single step. Use standalone todos for routine multi-step work. Reserve goals for substantial multi-stage objectives that need separate acceptance checks, span multiple requests, or require approval.
+
 Try this prompt:
 
 ```text
@@ -39,6 +41,24 @@ A goal is an objective, independent of any one user message. Only one goal can b
 | Return to a goal | `goal({action:"resume", id:1})` |
 | Verify and finish | `goal({action:"complete", evidence:"The quoted CSV fixture round-tripped and 12 tests passed."})` |
 | Archive without success | `goal({action:"cancel", reason:"User withdrew the request"})` |
+
+If you know the first steps, pass the same task drafts as `todo create` in the optional `tasks` array. `goal create` saves the goal and all its pending tasks in one snapshot and returns their global task IDs. If any draft is invalid, nothing is saved.
+
+```js
+goal({
+  action: "create", subject: "Export CSV",
+  acceptanceCriteria: ["Quotes round-trip", "Tests pass"],
+  tasks: [{subject: "Add a quoted CSV fixture"}, {subject: "Run the tests"}]
+})
+```
+
+If the returned IDs are `#7` and `#8`, finish the fixture and start the tests in one call:
+
+```js
+todo({action: "update", id: 7, status: "completed", startNextId: 8})
+```
+
+Both tasks must be in the current scope (the active goal or standalone work). Task `#7` must be open and unblocked. The tool releases dependencies on `#7` before checking that `#8` is pending and unblocked, so `#8` can depend on `#7`. Either both changes are saved in one snapshot or neither is saved.
 
 `/goals` lists unfinished goals. `/goals all` includes archived ones. `/goals 1` shows details. Use `/goals pause` and `/goals resume 1` to switch while pi is idle. Pausing, blocking, cancelling or completing the active goal returns the task view to standalone tasks. The overview stays open while unfinished goals remain. Cancelling a paused goal by ID leaves the active goal unchanged. `goal list` accepts `includeClosed: true`. Task IDs stay unique across goals. `todo list` and `todo get` accept `goalId` to inspect another scope, including `0` for standalone tasks. Writes, dependencies, and `clear` stay inside the current scope. `/todos all` includes all scopes.
 

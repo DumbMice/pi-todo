@@ -21,13 +21,16 @@ const fields = {
 	metadata: Type.Optional(Type.Object({}, { additionalProperties: true })),
 	blockedBy: Type.Optional(Type.Array(id)),
 };
+const drafts = Type.Array(Type.Object({ subject, ...fields }), { minItems: 1 });
 const parameters = Type.Object({
 	action: choices(["create", "update", "list", "get", "delete", "clear"] as const),
 	id: Type.Optional(id),
 	goalId: Type.Optional(Type.Integer({ minimum: 0, description: "For list/get: another goal's ID, or 0 for standalone. Defaults to the active scope." })),
 	subject: Type.Optional(subject),
 	...fields,
-	tasks: Type.Optional(Type.Array(Type.Object({ subject, ...fields }), { minItems: 1 })),
+	tasks: Type.Optional(drafts),
+	startNextId: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
+		description: "With update status=completed, also start this pending task by ID. Both changes succeed or neither does." })),
 	status: Type.Optional(choices(["open", "pending", "in_progress", "completed", "deleted"] as const,
 		{ description: "List filter or new status. 'open' is a list filter only." })),
 	includeCompleted: Type.Optional(Type.Boolean()),
@@ -42,6 +45,7 @@ const goalParameters = Type.Object({
 	id: Type.Optional(id),
 	subject: Type.Optional(subject),
 	description: Type.Optional(Type.String()),
+	tasks: Type.Optional(drafts),
 	acceptanceCriteria: Type.Optional(Type.Array(subject, { minItems: 1 })),
 	progress: Type.Optional(Type.String()),
 	reason: Type.Optional(Type.String()),
@@ -129,9 +133,9 @@ export default function todo(pi: ExtensionAPI, binding = viewBinding()) {
 	});
 	pi.registerTool({
 		name: "goal", label: "Goal", parameters: goalParameters, executionMode: "sequential",
-		description: "Manage persistent objectives. Create with subject and acceptanceCriteria (strings). Get/update default to the active goal. Save progress with update. Pause before switching. Resume by id. Block/cancel require a reason. Complete requires no open tasks and verification evidence. List excludes closed goals unless includeClosed.",
+		description: "Manage persistent objectives. Create with subject, acceptanceCriteria (strings) and optional tasks[] for the initial checklist. Get/update default to the active goal. Save progress with update. Pause before switching. Resume by id. Block/cancel require a reason. Complete requires no open tasks and verification evidence. List excludes closed goals unless includeClosed.",
 		promptSnippet: "Track an objective across messages and verify its acceptance criteria",
-		promptGuidelines: ["Use goal for explicit objectives that span tasks. Use goal get before verifying. Check each criterion and add missing todos or complete with evidence. Do not change success criteria, pause or cancel just to stop the loop."],
+		promptGuidelines: ["Reserve goals for work spanning requests or needing approval, or substantial projects with separate acceptance checks. For a new goal include the checklist in create.tasks. Reuse the active goal. Use goal get before verifying each criterion, then add missing todos or complete with evidence. Never change criteria, pause or cancel just to stop the loop."],
 		async execute(_id, args, _signal, _update, ctx) {
 			return { content: [{ type: "text", text: runGoal(ctx, args) }], details: { action: args.action } };
 		},
@@ -170,7 +174,7 @@ export default function todo(pi: ExtensionAPI, binding = viewBinding()) {
 		label: "Todo",
 		description: "Manage session tasks. Create with subject or tasks[]. Update, get or delete by id. List shows pending and in_progress together by default. Use includeCompleted for history. Create, update, delete and clear affect only the active goal, or standalone work when no goal is active. Clear deletes all tasks in that scope.",
 		promptSnippet: "Track multi-step work and list open tasks in one call",
-		promptGuidelines: ["Use todo for multi-step work. Mark a task in_progress when starting and completed when verified. Use list without filters to see all open work."],
+		promptGuidelines: ["Skip tracking for a single simple step. Before multi-step work (e.g. implement, test, document), create a short checklist. Use standalone todos for routine work. Update the first task to in_progress. When verified, mark it completed and include startNextId if starting the next task now. List without filters for open work."],
 		parameters,
 		executionMode: "sequential",
 		async execute(_callId, args, _signal, _update, ctx) {
