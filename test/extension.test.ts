@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import todo from "../src/index.ts";
+import type { taskWidget } from "../src/widget.ts";
+
+function load(manager = SessionManager.inMemory(), reason = "startup") {
+	let tool: any;
+	let command: any;
+	let widget: string[] | undefined;
+	let notice = "";
+	const hooks: Record<string, (event: object, ctx: object) => void> = {};
+	const ctx = { sessionManager: manager, mode: "tui", ui: {
+		notify: (text: string) => { notice = text; },
+		setWidget: (_: string, factory: ReturnType<typeof taskWidget>) => {
+			widget = factory?.(null, { fg: (_, s) => s, bold: s => s }).render(90);
+		},
+	} };
+	const api: Pick<ExtensionAPI, "registerTool" | "registerCommand" | "on" | "appendEntry"> = {
+		registerTool: t => { tool = t; },
+		registerCommand: (_, c) => { command = c; },
+		on: (event: string, handler: any) => { hooks[event] = handler; return () => { delete hooks[event]; }; },
+		appendEntry: (key, data) => manager.appendCustomEntry(key, data),
+	};
+	todo(api as ExtensionAPI);
+	hooks.session_start({ reason }, ctx);
+	assert.equal(tool.name, "todo");
+	return {
+		manager, widget: () => widget, toggle: () => command.handler("toggle", ctx),
+		tree: () => hooks.session_tree({}, ctx),
+		request() {
+			const message = { role: "user" as const, content: "Continue", timestamp: Date.now() };
+			hooks.message_start({ message }, ctx);
+			return manager.appendMessage(message);
+		},
+		async show(args = "") { await command.handler(args, ctx); return notice; },
+		adopt: () => command.handler("import", ctx),
+		async call(action: string, args = {}) {
+			const result = await tool.execute("call", { action, ...args }, undefined, undefined, ctx);
+			assert.deepEqual(result.details, { action });
+			return result.content[0].text as string;
+		},
+	};
+}
+
+test("317 legacy tasks produce only three open rows without copying snapshots on read", async t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	const manager = SessionManager.inMemory();
+	t.mock.timers.tick(10);
+	const tasks = Array.from({ length: 317 }, (_, i) => ({ id: i + 1, subject: `Task ${i + 1}`,
+		status: i < 314 ? "completed" : i === 314 ? "in_progress" : "pending" }));
+	manager.appendCustomEntry("rpiv-todo-state", { tasks, nextId: 318 });
+	const h = load(manager);
+	const text = await h.call("list");
+	assert.equal(text.split("\n").length, 3);
+	assert.match(text, /#315/);
+	assert.doesNotMatch(text, /completed/);
+	assert.equal((await h.call("list", { includeCompleted: true })).split("\n").length, 317);
+	assert.equal(manager.getBranch().length, 1);
+	assert.ok(h.widget()?.length === 4);
+	await h.toggle();
+	assert.equal(h.widget()?.length, 1);
+	const reply = await h.call("update", { id: 315, status: "completed" });
+	assert.doesNotMatch(reply, /#314|#316/);
+	const entry = manager.getLeafEntry();
+	assert.ok(entry?.type === "custom" && entry.customType === "rpiv-todo-state");
+	assert.equal((entry.data as any).tasks[314].status, "completed");
+});
+
+test("reload and compaction retain state, tree navigation restores it, and fork masks it for the loop", async () => {
+	const h = load();
+	await h.call("create", { subject: "Parent task" });
+	const first = h.manager.getLeafId()!;
+	h.manager.appendCompaction("summary", null, 1000);
+	assert.match(await load(h.manager).call("list"), /Parent task/);
+	await h.call("update", { id: 1, status: "completed" });
+	assert.equal(h.widget(), undefined);
+	h.manager.branch(first);
+	h.tree();
+	assert.match(h.widget()!.join(" "), /Parent task/);
+	h.manager.createBranchedSession(first);
+	const child = load(h.manager);
+	const mask = h.manager.getLeafEntry();
+	assert.ok(mask?.type === "custom" && mask.customType === "rpiv-todo-state");
+	assert.deepEqual((mask.data as any).tasks, []);
+	await child.call("create", { subject: "Child task" });
+	const text = await child.call("list");
+	assert.match(text, /Child task/);
+	assert.doesNotMatch(text, /Parent task/);
+});
+
+test("invalid snapshots never fall back to an older list or persist a replacement", async () => {
+	for (const tasks of [null, {}, ...[0, 1, 2].map(ref => [{ id: 1, subject: "A", status: "pending", blockedBy: [ref] }])]) {
+		const h = load();
+		await h.call("create", { subject: "Old list" });
+		const bad = h.manager.appendCustomEntry("rpiv-todo-state", { tasks });
+		await assert.rejects(h.call("list"), /Invalid todo snapshot/);
+		await assert.rejects(h.call("create", { subject: "New" }), /Invalid todo snapshot/);
+		assert.equal(h.manager.getLeafId(), bad);
+	}
+});
+
+test("a same-millisecond legacy fork stays empty even on navigation back before the mask", async t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	const manager = SessionManager.inMemory();
+	const inherited = manager.appendCustomEntry("rpiv-todo-state", { tasks: [{ id: 1, subject: "Parent", status: "pending" }] });
+	manager.createBranchedSession(inherited);
+	const h = load(manager, "fork");
+	assert.notEqual(manager.getLeafId(), inherited);
+	assert.equal(await h.call("list"), "No matching tasks");
+	manager.branch(inherited);
+	h.tree();
+	assert.notEqual(manager.getLeafId(), inherited);
+	assert.equal(await h.call("list"), "No matching tasks");
+});
+
+test("an incomplete legacy result cannot roll back to an older snapshot", async () => {
+	const h = load();
+	await h.call("create", { subject: "Old" });
+	const append = (details: Record<string, string | number>) => h.manager.appendMessage({ role: "toolResult", toolName: "todo",
+		toolCallId: "test", content: [], isError: false, timestamp: Date.now(), details });
+	append({ action: "create" });
+	assert.match(await h.call("list"), /Old/);
+	const bad = append({ nextId: 20 });
+	await assert.rejects(h.call("list"), /Invalid todo snapshot/);
+	await assert.rejects(h.call("create", { subject: "New" }), /Invalid todo snapshot/);
+	assert.equal(h.manager.getLeafId(), bad);
+});
+
+test("a restored dependency cannot target a deleted task", async () => {
+	const h = load();
+	h.manager.appendCustomEntry("rpiv-todo-state", { tasks: [
+		{ id: 1, subject: "Pending", status: "pending", blockedBy: [2] },
+		{ id: 2, subject: "Gone", status: "deleted" },
+	] });
+	await assert.rejects(h.call("list"), /Invalid todo snapshot/);
+});
+
+test("in-memory startup masks an unmarked fork, and import cannot overwrite new work", async t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	const manager = SessionManager.inMemory();
+	const id = manager.appendCustomEntry("rpiv-todo-state", { tasks: [{ id: 1, subject: "Parent", status: "pending" }] });
+	manager.createBranchedSession(id);
+	const child = load(manager);
+	assert.equal(await child.call("list"), "No matching tasks");
+	assert.equal(await child.call("create", { subject: "Child" }), "Created #1");
+	await child.adopt();
+	assert.equal(await child.call("list"), "[pending] #1 Child");
+});
+
+test("an ambiguous in-memory list can be explicitly imported after reload", async t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	const manager = SessionManager.inMemory();
+	manager.appendCustomEntry("rpiv-todo-state", { tasks: [{ id: 1, subject: "Legacy", status: "pending" }], nextId: 10 });
+	assert.equal(await load(manager).call("list"), "No matching tasks");
+	const h = load(manager);
+	await h.adopt();
+	assert.match(await h.call("list"), /Legacy/);
+	assert.equal(await h.call("create", { subject: "Next" }), "Created #10");
+});
+
+test("saved local legacy timestamp ties preserve tasks and nextId through an update and reload", async t => {
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+	const dir = mkdtempSync(join(tmpdir(), "pi-todo-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const manager = SessionManager.create(dir, dir);
+	manager.appendCustomEntry("rpiv-todo-state", { tasks: [{ id: 1, subject: "First", status: "pending" }], nextId: 10 });
+	await load(manager).call("update", { id: 1, status: "completed" });
+	assert.equal(await load(manager).call("create", { subject: "Next" }), "Created #10");
+});
+
+test("only UI shows completions from the current request, even after compaction and reload", async () => {
+	const h = load();
+	h.request();
+	await h.call("create", { tasks: [{ subject: "Old" }, { subject: "New" }] });
+	await h.call("update", { id: 1, status: "completed" });
+	assert.match(h.widget()!.join(" "), /✓ #1 +Old/);
+	h.request();
+	assert.doesNotMatch(h.widget()!.join(" "), /Old|done/);
+	await h.call("update", { id: 1, status: "completed", description: "Edit only" });
+	await h.call("update", { id: 2, status: "completed" });
+	const leaf = h.manager.getLeafId()!;
+	h.manager.appendCustomEntry("loop-continuation", {});
+	h.manager.appendCompaction("summary", null, 1000);
+	const resumed = load(h.manager);
+	assert.match(resumed.widget()!.join(" "), /✓ #2 +New/);
+	assert.doesNotMatch(await resumed.show(), /Old/);
+	assert.match(await resumed.show(), /New/);
+	assert.match(await resumed.show("all"), /Old/);
+	assert.equal(await resumed.show("open"), "No matching tasks");
+	assert.equal(await resumed.call("list"), "No matching tasks");
+	resumed.request();
+	assert.equal(resumed.widget(), undefined);
+	h.manager.branch(leaf);
+	resumed.tree();
+	assert.match(resumed.widget()!.join(" "), /✓ #2 +New/);
+	await resumed.call("update", { id: 2, status: "pending" });
+	assert.doesNotMatch(resumed.widget()!.join(" "), /✓/);
+});
+
+test("recent rows are capped and newest first without losing open rows", async () => {
+	const h = load();
+	h.request();
+	await h.call("create", { tasks: Array.from({ length: 8 }, (_, i) => ({ subject: `Task ${i+1}` })) });
+	for (const id of [4, 2, 1, 3]) await h.call("update", { id, status: "completed" });
+	const rows = h.widget()!;
+	assert.equal(rows.length, 9);
+	assert.match(rows[4], /Task 8/);
+	assert.match(rows[5], /Task 3/);
+	assert.doesNotMatch(rows.join(" "), /Task 4/);
+	assert.match(await h.show(), /Task 4/);
+});
+
+test("a rejected mutation persists nothing", async () => {
+	const h = load();
+	await assert.rejects(h.call("update", { id: 1, status: "completed" }));
+	assert.equal(h.manager.getBranch().length, 0);
+});
