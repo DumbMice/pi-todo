@@ -11,14 +11,9 @@ A task list for the [pi coding agent](https://pi.dev). **You see what just finis
 
 Checkmarks stay on screen until your next request or a change of goal, even after the last task finishes. The agent’s default `list` call skips completed work. In a session with 314 completed tasks and three open ones, that means **3 rows instead of 317**.
 
-## Experimental goals (`feature/goals` only)
+## Persistent goals
 
-The npm release below does **not** include goals. Use matching `feature/goals` checkouts of both projects in a fresh session. From `pi-todo`, with the loop checkout next to it:
-
-```sh
-npm ci
-./node_modules/.bin/pi --no-extensions --no-session -e ./src/index.ts -e ../pi-todo-loop/src/index.ts
-```
+Goals are available in `pi-todo` 0.2.0 and later. For automatic continuation, install or upgrade `@dumbmice/pi-todo-loop` to 0.5.0 or later **before** using goals.
 
 Skip tracking for a trivial single step. Use standalone todos for routine multi-step work. Reserve goals for substantial multi-stage objectives that need separate acceptance checks, span multiple requests, or require approval.
 
@@ -64,7 +59,7 @@ Both tasks must be in the current scope (the active goal or standalone work). Ta
 
 When the last task closes, the goal stays active. If the model stops, the matching loop asks it to check the criteria and either provide evidence, add missing tasks, or report a blocker. This also applies to an empty goal. The tool enforces no open tasks and nonempty evidence, **not the truth of the evidence**. Goal blocking is persistent. `todo_loop_block` instead suspends continuation temporarily without changing the goal's status.
 
-Use a separate session for the experiment. Enable `todo`, `goal` and `todo_loop_block` for automatic goal continuation. Upgrade the loop first. An older loop can continue paused tasks and miss goal verification. An older task manager can drop goal records when writing tasks. Back up sessions before switching versions. If a session reports invalid goal state, restore a backup or use `/tree` to return to the last consistent snapshot with both goal-aware extensions loaded. For persistent testing, replace `--no-session` with a new `--session-dir` and keep both feature branches loaded.
+Enable `todo`, `goal` and `todo_loop_block` for automatic goal continuation. Upgrade the loop first. An older loop can continue paused tasks and miss goal verification. An older task manager can drop goal records when writing tasks. Back up sessions before switching versions. If a session reports invalid goal state, restore a backup or use `/tree` to return to the last consistent snapshot with both goal-aware extensions loaded.
 
 ## Quick start
 
@@ -118,7 +113,7 @@ The header shows the configured binding. Modifiers are normalized to pi’s defa
 
 ## Commands
 
-On `feature/goals`, `/todo` and `/todos` are aliases. Type either command followed by a space to see suggestions. Press Tab to complete a filter and Enter to run it. `/goals` also suggests goal IDs and resumable goals. The terminal groups `/todo all` by goal and uses the active theme. The agent still receives plain text.
+`/todo` and `/todos` are aliases. Type either command followed by a space to see suggestions. Press Tab to complete a filter and Enter to run it. `/goals` also suggests goal IDs and resumable goals. The terminal groups `/todo all` by goal and uses the active theme. The agent still receives plain text.
 
 | Command | What it does |
 | --- | --- |
@@ -233,6 +228,6 @@ npm ci
 npm test
 npm run typecheck
 npm pack --dry-run
-# Requires the matching pi-todo-loop feature checkout. Uses a scripted provider.
+# Requires the sibling pi-todo-loop checkout (v0.5.0 or later). Uses a scripted provider.
 node test/integration/goals.mjs
 ```

@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased] (`feature/goals`)
+## [0.2.0] - 2026-12-30
 
-- Track persistent goals with acceptance criteria, scoped todos and completion evidence. Pause, block, resume or cancel a goal without changing other lists. Use a matching goal-aware loop for automatic verification.
+- Track persistent goals with acceptance criteria, scoped todos and completion evidence. Pause, block, resume or cancel a goal without changing other lists. For automatic verification prompts, upgrade `@dumbmice/pi-todo-loop` to 0.5.0 or later first.
 - Added `/goals`, `/todo`, task filters, autocomplete and a configurable `Alt+G` shortcut to switch between indented tasks and an overview of unfinished goals.
 - Preserve goal records and ID reservations when replaying newer task-only results. Reject conflicting goal membership and mask foreign session state before validating it.
 - Validate typed inputs before pi can coerce them, including fractional IDs and null draft subjects. Use numeric IDs, not quoted numbers.
