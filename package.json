@@ -1,6 +1,6 @@
 {
 	"name": "@dumbmice/pi-todo",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"author": "DumbMice",
 	"repository": {
 		"type": "git",
@@ -10,11 +10,12 @@
 	"bugs": "https://github.com/DumbMice/pi-todo/issues",
 	"engines": { "node": ">=22.19.0" },
 	"publishConfig": { "access": "public" },
-	"description": "Manage tasks in pi and show only open work by default.",
+	"description": "Track persistent goals, acceptance criteria and todos in pi. See progress in the terminal while the agent lists only open tasks by default.",
 	"type": "module",
 	"keywords": [
 		"pi-package",
 		"pi-extension",
+		"goals",
 		"todo"
 	],
 	"pi": {
@@ -25,6 +26,8 @@
 	"files": [
 		"src",
 		"docs/widget.png",
+		"docs/goal.png",
+		"docs/goals.png",
 		"CHANGELOG.md"
 	],
 	"scripts": {

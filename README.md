@@ -5,19 +5,26 @@
 [![pi 1.12.0 tested](https://img.shields.io/badge/pi-1.12.0%20tested-8250df)](https://pi.dev)
 [![Node.js 22.19.0 or newer](https://img.shields.io/badge/Node.js-%3E%3D22.19.0-43853d?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
-A task list for the [pi coding agent](https://pi.dev). **You see what just finished. The agent sees what’s still open.**
+Track **persistent goals and todos** in the [pi coding agent](https://pi.dev). See the current goal, acceptance criteria and task progress in your terminal. The agent’s default task list returns only open work.
 
-![The pi-todo widget in Alacritty, with two open tasks and two completed since the latest request](docs/widget.png)
+![Goal details and task widget in Alacritty. Export CSV is 2/4 complete. Testing quoted fields is active and publishing examples depends on it.](https://raw.githubusercontent.com/DumbMice/pi-todo/main/docs/goal.png)
 
-Checkmarks stay on screen until your next request or a change of goal, even after the last task finishes. The agent’s default `list` call skips completed work. In a session with 314 completed tasks and three open ones, that means **3 rows instead of 317**.
+Use `/goals 2` to inspect goal #2 above. Press **Alt+G** to preview up to five unfinished goals without switching the active goal.
 
-## Persistent goals
+![Goals overview in Alacritty. Export CSV is active at 2/4 and Check imports is paused at 0/1.](https://raw.githubusercontent.com/DumbMice/pi-todo/main/docs/goals.png)
 
-Goals are available in `pi-todo` 0.2.0 and later. For automatic continuation, install or upgrade `@dumbmice/pi-todo-loop` to 0.5.0 or later **before** using goals.
+## Quick start
 
-Skip tracking for a trivial single step. Use standalone todos for routine multi-step work. Reserve goals for substantial multi-stage objectives that need separate acceptance checks, span multiple requests, or require approval.
+For automatic continuation and verification prompts, we recommend pairing `pi-todo` with [pi-todo-loop](https://github.com/DumbMice/pi-todo-loop). Install the loop first. If you only want tracking, install just `pi-todo`.
 
-Try this prompt:
+```sh
+pi install npm:@dumbmice/pi-todo-loop
+pi install npm:@dumbmice/pi-todo
+```
+
+Use **one** task manager. If another extension such as `rpiv-todo` registers `todo`, disable it in `pi config` first. Back up important sessions before [switching tools](#legacy-sessions). Goals require `pi-todo` 0.2.0 or later. If you use the loop, upgrade it to 0.5.0 or later before creating goals.
+
+Start a new session or run `/reload`. Try this prompt:
 
 ```text
 Create a goal to verify the CSV export. The acceptance criteria are that quotes
@@ -25,7 +32,11 @@ round-trip and the test suite passes. Track the steps with todo. Save your
 findings in goal progress, then verify each criterion before completing the goal.
 ```
 
-A goal is an objective, independent of any one user message. Only one goal can be active. New todos belong to it automatically. With no active goal the tool and loop return to standalone work, including any unfinished standalone tasks. A paused or blocked goal needs explicit resumption. Closing a goal never activates another goal automatically.
+Run `/goals` to find the goal ID. For example, `/goals 2` shows goal #2. When all tasks are done, the widget shows **verification pending** until the agent closes the goal or changes its status. If the agent stops at this point, the optional loop prompts it to check the criteria. `/todoloop` shows `phase: goal verification`.
+
+## Persistent goals
+
+Use standalone todos for routine work. Use a goal when the work spans requests, needs approval or has acceptance criteria. A goal is an objective, independent of any one user message. Only one goal can be active. New todos belong to it automatically. With no active goal the tool and loop return to standalone work, including any unfinished standalone tasks. A paused or blocked goal needs explicit resumption. Closing a goal never activates another goal automatically.
 
 | Action | Example |
 | --- | --- |
@@ -55,21 +66,19 @@ todo({action: "update", id: 7, status: "completed", startNextId: 8})
 
 Both tasks must be in the current scope (the active goal or standalone work). Task `#7` must be open and unblocked. The tool releases dependencies on `#7` before checking that `#8` is pending and unblocked, so `#8` can depend on `#7`. Either both changes are saved in one snapshot or neither is saved.
 
-`/goals` lists unfinished goals. `/goals all` includes archived ones. `/goals 1` shows details. Use `/goals pause` and `/goals resume 1` to switch while pi is idle. Pausing, blocking, cancelling or completing the active goal returns the task view to standalone tasks. The overview stays open while unfinished goals remain. Cancelling a paused goal by ID leaves the active goal unchanged. `goal list` accepts `includeClosed: true`. Task IDs stay unique across goals. `todo list` and `todo get` accept `goalId` to inspect another scope, including `0` for standalone tasks. Writes, dependencies, and `clear` stay inside the current scope. `/todos all` includes all scopes.
+Task IDs stay unique across goals. `todo list` and `todo get` accept `goalId` to inspect another goal or `0` for standalone tasks. Writes, dependencies and `clear` stay inside the current scope. Use `goal list` with `includeClosed: true` for closed goals. Cancelling a paused goal by ID leaves the active goal unchanged.
 
-When the last task closes, the goal stays active. If the model stops, the matching loop asks it to check the criteria and either provide evidence, add missing tasks, or report a blocker. This also applies to an empty goal. The tool enforces no open tasks and nonempty evidence, **not the truth of the evidence**. Goal blocking is persistent. `todo_loop_block` instead suspends continuation temporarily without changing the goal's status.
+An active goal with no tasks also starts in verification. Completion requires zero open tasks and nonempty evidence. **The tool does not check whether the evidence is true.** Blocking a goal requires an explicit resume. `todo_loop_block` instead suspends continuation temporarily without changing the goal’s status.
 
 Enable `todo`, `goal` and `todo_loop_block` for automatic goal continuation. Upgrade the loop first. An older loop can continue paused tasks and miss goal verification. An older task manager can drop goal records when writing tasks. Back up sessions before switching versions. If a session reports invalid goal state, restore a backup or use `/tree` to return to the last consistent snapshot with both goal-aware extensions loaded.
 
-## Quick start
+## Standalone tasks
 
-If you use `rpiv-todo` or another extension that registers `todo`, disable it in `pi config` first. Back up important sessions before [switching tools](#legacy-sessions).
+![Standalone task widget in Alacritty, with two open tasks and two recent completions](https://raw.githubusercontent.com/DumbMice/pi-todo/main/docs/widget.png)
 
-```sh
-pi install npm:@dumbmice/pi-todo
-```
+Checkmarks stay visible until your next request or a change of scope. The agent’s default `list` call skips completed work. With 314 completed tasks and three open ones, that means **3 rows instead of 317**.
 
-Start a new session or run `/reload`. Try this prompt:
+With no active goal, try this prompt:
 
 ```text
 Use the todo tool to track two tasks: read the README and check the test scripts
@@ -88,6 +97,7 @@ pi --no-extensions -e npm:@dumbmice/pi-todo --no-session
 
 | | `rpiv-todo` 2.16.0 | `pi-todo` |
 | --- | --- | --- |
+| Persistent goals and acceptance criteria | No | Yes |
 | Default `list` | All tasks except deleted ones | Pending and in-progress tasks |
 | Get only open tasks | Filter each status separately | One `list` call |
 | Get completed tasks | `status: "completed"` | `status: "completed"` |
@@ -117,6 +127,12 @@ The header shows the configured binding. Modifiers are normalized to pi’s defa
 
 | Command | What it does |
 | --- | --- |
+| `/goals` | List unfinished goals. |
+| `/goals all` | Include completed and cancelled goals. |
+| `/goals 2` | Show goal #2, including its criteria and any saved progress or evidence. |
+| `/goals pause` | Pause the active goal while pi is idle. Standalone work can continue. |
+| `/goals resume 2` | Resume paused or blocked goal #2 while pi is idle and no other goal is active. |
+| `/goals toggle` | Switch views without changing the active goal. |
 | `/todos` | Show open tasks and recent completions in the current scope. |
 | `/todos open` | Show only unfinished tasks. |
 | `/todos all` | Show non-deleted tasks from all scopes, grouped by goal. Use `/goals all` to include empty goals. |
@@ -179,7 +195,7 @@ Completing `#1` releases `#2`. The notes remain available through `get` without 
 
 `includeDeleted` and `includeCompleted` work independently. An explicit `status` overrides both flags. Use `status: "open"` for pending and in-progress tasks or `status: "deleted"` for deleted records only.
 
-`delete` removes one task from the visible list. `clear` removes all of them. Both retain the records and remove dependency links to and from deleted tasks in the current snapshot. `get` can still retrieve deleted records by ID.
+`delete` removes one task from the visible list. `clear` removes all tasks in the current scope. Both retain the records and remove dependency links to and from deleted tasks in the current snapshot. `get` can still retrieve deleted records by ID.
 
 </details>
 

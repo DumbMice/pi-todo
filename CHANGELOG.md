@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.1] - 2026-12-31
+
+- Show the active goal, acceptance criteria and Alt+G overview in terminal screenshots. Document the `/goals` commands and how to pair pi-todo with pi-todo-loop for verification prompts. No runtime changes.
+
 ## [0.2.0] - 2026-12-30
 
 - Track persistent goals with acceptance criteria, scoped todos and completion evidence. Pause, block, resume or cancel a goal without changing other lists. For automatic verification prompts, upgrade `@dumbmice/pi-todo-loop` to 0.5.0 or later first.
